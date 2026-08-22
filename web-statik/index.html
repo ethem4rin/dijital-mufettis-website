@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Dijital Müfettiş — PDKS Yasal Uyum Denetimi</title>
+  <meta name="description" content="PDKS (giriş-çıkış) Excel kayıtlarını 4857 Sayılı İş Kanunu'na göre saniyeler içinde denetleyin." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <!-- ÜST BAR -->
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark">DM</div>
+      <div class="brand-txt">
+        <strong>Dijital Müfettiş</strong>
+        <span>PDKS Yasal Uyum Denetim Aracı</span>
+      </div>
+    </div>
+    <div class="topbar-right">
+      <span class="badge-law">4857 Sayılı İş Kanunu</span>
+    </div>
+  </header>
+
+  <!-- ADIM GÖSTERGESİ -->
+  <div class="stepper" id="stepper">
+    <div class="step is-active" data-step="1"><i>1</i><span>Dosya Yükle</span></div>
+    <div class="step-line"></div>
+    <div class="step" data-step="2"><i>2</i><span>Yapılandırma</span></div>
+    <div class="step-line"></div>
+    <div class="step" data-step="3"><i>3</i><span>Denetim Sonucu</span></div>
+  </div>
+
+  <main class="wrap">
+
+    <!-- ============ ADIM 1: YÜKLEME ============ -->
+    <section id="panel-upload" class="panel active">
+      <div class="hero">
+        <p class="eyebrow">• Otomatik Denetim</p>
+        <h1>Bordro denetimini <span class="hl">saniyelere</span> indirin.</h1>
+        <p class="lead">PDKS giriş-çıkış Excel dosyanızı yükleyin; program fazla mesai, günlük/gece
+          çalışma sınırı, ara dinlenme, hafta tatili ve resmi tatil ihlallerini 4857 Sayılı
+          İş Kanunu'na göre otomatik tespit etsin.</p>
+      </div>
+
+      <div id="dropzone" class="dropzone">
+        <input type="file" id="fileInput" accept=".xlsx,.xls,.xlsm,.ods" hidden />
+        <div class="dz-icon">⬆</div>
+        <p class="dz-title">Excel dosyasını buraya sürükleyin</p>
+        <p class="dz-sub">veya <button type="button" id="browseBtn" class="linklike">bilgisayardan seçin</button></p>
+        <p class="dz-formats">Desteklenen: .xlsx · .xls · .xlsm · .ods — en fazla 25 MB</p>
+      </div>
+
+      <div id="uploadStatus" class="upload-status" hidden></div>
+
+      <p class="disclaimer">⚠ Bu araç bir <strong>ön denetim / karar destek</strong> aracıdır. Ürettiği
+        sonuçlar tahminîdir, hukuki tavsiye niteliği taşımaz. Yüklediğiniz veriler yalnızca denetim
+        için işlenir.</p>
+    </section>
+
+    <!-- ============ ADIM 2: YAPILANDIRMA ============ -->
+    <section id="panel-config" class="panel">
+      <div class="file-banner" id="fileBanner">
+        <div class="fb-left">
+          <span class="fb-icon">✔</span>
+          <div>
+            <strong id="fbName">dosya.xlsx</strong>
+            <span id="fbMeta">—</span>
+          </div>
+        </div>
+        <button class="ghost-btn" id="changeFileBtn">Dosyayı Değiştir</button>
+      </div>
+
+      <!-- Sayfa + Başlık seçimi (tablo formatı) -->
+      <div class="card" id="sheetCard">
+        <h3 class="card-h">Kaynak Ayarları</h3>
+        <div class="grid2">
+          <label class="field" id="sheetField">
+            <span>Veri Sayfası</span>
+            <select id="sheetSelect"></select>
+          </label>
+          <label class="field" id="headerField">
+            <span>Başlık Satırı (0'dan başlar)</span>
+            <input type="number" id="headerInput" min="0" step="1" />
+          </label>
+        </div>
+        <p class="hint">Otomatik tespit yanılırsa doğru sayfayı ve başlık satırını buradan seçin.
+          Aşağıdaki ham önizleme doğru satırı bulmanıza yardımcı olur.</p>
+        <div class="preview-wrap">
+          <table class="preview" id="previewTable"></table>
+        </div>
+      </div>
+
+      <!-- Sütun eşleştirme (yalnızca tablo formatı) -->
+      <div class="card" id="mappingCard">
+        <h3 class="card-h">Sütun Eşleştirme</h3>
+        <p class="hint">Verilerin doğru okunması için PDKS kolonlarını eşleştirin.</p>
+        <div class="grid2">
+          <label class="field"><span>Personel Adı Sütunu</span><select id="map-ad"></select></label>
+          <label class="field"><span>Personel Soyadı Sütunu</span><select id="map-soyad"></select></label>
+          <label class="field"><span>Takvim Tarihi Sütunu</span><select id="map-tarih"></select></label>
+          <label class="field"><span>Giriş Saati (veya Birleşik)</span><select id="map-giris"></select></label>
+          <label class="field"><span>Çıkış Saati Sütunu</span><select id="map-cikis"></select></label>
+        </div>
+      </div>
+
+      <div class="card blocked-note" id="blockedCard" hidden>
+        <h3 class="card-h">Bloklu Format Tespit Edildi</h3>
+        <p class="hint">Her işçinin ayrı blok halinde yazıldığı PDKS formatı algılandı. Sütun
+          eşleştirmeye gerek yok — program ad-soyad, tarih ve giriş/çıkış saatlerini otomatik ayıklar.</p>
+      </div>
+
+      <!-- Denetim ayarları -->
+      <div class="card">
+        <h3 class="card-h">Denetim Ayarları</h3>
+
+        <div class="setting-block">
+          <label class="setting-label">Sektör</label>
+          <div class="segmented" id="sektorSeg">
+            <button data-val="Genel Sektör" class="is-on">Genel</button>
+            <button data-val="Sağlık">Sağlık</button>
+            <button data-val="Turizm">Turizm</button>
+            <button data-val="Güvenlik">Güvenlik</button>
+            <button data-val="Madencilik">Madencilik</button>
+          </div>
+          <p class="hint" id="sektorHint">Genel Sektör: haftalık 45 saat, günlük 11 saat sınırı.</p>
+        </div>
+
+        <div class="setting-block">
+          <label class="setting-label">Ara Dinlenme (Mola) Kademeleri</label>
+          <p class="hint">Çalışma süresi aralığına (saat) göre düşülecek mola (dakika).</p>
+          <table class="mola-table">
+            <thead><tr><th>Saat Aralığı</th><th>Mola (dk)</th></tr></thead>
+            <tbody>
+              <tr><td><span class="mono">0</span> – <input class="mini" id="esik1" value="4"></td>
+                  <td><input class="mini" id="tier1" value="15"></td></tr>
+              <tr><td><input class="mini" id="esik1b" value="4" disabled> – <input class="mini" id="esik2" value="7.5"></td>
+                  <td><input class="mini" id="tier2" value="30"></td></tr>
+              <tr><td><input class="mini" id="esik2b" value="7.5" disabled> – <input class="mini" id="esik3" value="11"></td>
+                  <td><input class="mini" id="tier3" value="60"></td></tr>
+              <tr><td><input class="mini" id="esik3b" value="11" disabled> – <span class="mono">üzeri</span></td>
+                  <td><input class="mini" id="tier4" value="90"></td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="setting-block">
+          <label class="setting-label">Denetim Dönemi <span class="opt">(opsiyonel)</span></label>
+          <p class="hint">Boş bırakırsanız program dönemi verideki en erken kayda göre otomatik belirler.
+            Haftalık fazla mesai bloklarının başlangıcını sabitlemek için başlangıç tarihi girin.</p>
+          <div class="grid2">
+            <label class="field"><span>Başlangıç (GG.AA.YYYY)</span><input id="donemBas" placeholder="örn. 01.07.2026" /></label>
+            <label class="field"><span>Bitiş (GG.AA.YYYY)</span><input id="donemBit" placeholder="örn. 31.07.2026" /></label>
+          </div>
+        </div>
+
+        <div class="setting-block">
+          <div class="toggle-row">
+            <div>
+              <label class="setting-label">Postalar (vardiya) halinde çalışma</label>
+              <p class="hint">Açarsanız vardiya geçiş dinlenmeleri (11 saat) ve gece rotasyonu denetlenir.</p>
+            </div>
+            <label class="switch"><input type="checkbox" id="postaToggle" /><span class="slider"></span></label>
+          </div>
+          <div id="vardiyaBox" hidden>
+            <div class="chip-list" id="vardiyaList"></div>
+            <div class="inline-add">
+              <input id="vAd" placeholder="Vardiya adı (örn. Gece Vardiyası)" />
+              <input id="vBasla" placeholder="Başla (23:00)" class="w-short" />
+              <input id="vBitir" placeholder="Bitir (07:00)" class="w-short" />
+              <button class="mini-btn" id="vAddBtn">Ekle</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="setting-block">
+          <label class="setting-label">Özel Durumlu Çalışanlar <span class="opt">(opsiyonel)</span></label>
+          <p class="hint">Gebe / emziren çalışanları isimleriyle ekleyin; bu kişilere özel yasal
+            saat kısıtları uygulanır.</p>
+          <div class="chip-list" id="ozelList"></div>
+          <div class="inline-add">
+            <input id="odAd" placeholder="Çalışan adı soyadı" />
+            <select id="odDurum" class="w-med"><option>Gebe</option><option>Emziren</option></select>
+            <button class="mini-btn" id="odAddBtn">Ekle</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="action-bar">
+        <button class="ghost-btn" id="backToUpload">Geri</button>
+        <button class="cta" id="analyzeBtn">Denetimi Başlat →</button>
+      </div>
+    </section>
+
+    <!-- ============ ADIM 3: SONUÇLAR ============ -->
+    <section id="panel-results" class="panel">
+      <div id="warnBox" class="warn-box" hidden></div>
+
+      <div class="kpi-row">
+        <div class="kpi"><span class="kpi-t">DENETLENEN PERSONEL</span><strong id="kpiPersonel" class="kpi-v">0</strong></div>
+        <div class="kpi"><span class="kpi-t">TESPİT EDİLEN İHLAL</span><strong id="kpiIhlal" class="kpi-v danger">0</strong></div>
+        <div class="kpi"><span class="kpi-t">AŞIRI MESAİ YAPAN</span><strong id="kpiFm" class="kpi-v warning">0</strong></div>
+      </div>
+
+      <div class="tabs">
+        <button class="tab is-on" data-tab="ihlal">İhlaller</button>
+        <button class="tab" data-tab="ucret">Ücret & Süre</button>
+        <button class="tab" data-tab="ceza">İdari Para Cezaları</button>
+      </div>
+
+      <!-- İHLALLER -->
+      <div class="tabpane active" id="tab-ihlal">
+        <div class="filter-row">
+          <input id="ihlalSearch" placeholder="İsim veya ihlal türü ara…" />
+          <select id="ihlalKat"><option value="">Tüm kategoriler</option></select>
+        </div>
+        <div id="ihlalList" class="ihlal-list"></div>
+      </div>
+
+      <!-- ÜCRET -->
+      <div class="tabpane" id="tab-ucret">
+        <div class="table-scroll">
+          <table class="data-table" id="ucretTable"></table>
+        </div>
+        <p class="foot-note">* Tablo yalnızca tespit edilen SÜRELERİ gösterir (haftalık fazla mesai, UBGT
+          ve hafta tatili ek yevmiye günleri). Parasal hak ediş, işçilerin brüt ücretleri bilinmeden
+          hesaplanamayacağı için gösterilmez.</p>
+      </div>
+
+      <!-- CEZA -->
+      <div class="tabpane" id="tab-ceza">
+        <div class="table-scroll">
+          <table class="data-table" id="cezaTable"></table>
+        </div>
+        <div class="ceza-summary">
+          <span>TESPİT EDİLEN TOPLAM TAHMİNİ İDARİ PARA CEZASI</span>
+          <strong id="cezaToplam">0,00 TL</strong>
+        </div>
+        <p class="foot-note">Hesaplanan cezalar TAHMİNÎDİR; kesin hukuki/mali sonuç için bir uzmana danışın.</p>
+      </div>
+
+      <div class="action-bar">
+        <button class="ghost-btn" id="newAudit">Yeni Denetim</button>
+        <a class="cta" id="downloadBtn" href="#">⬇ Excel Raporunu İndir</a>
+      </div>
+    </section>
+  </main>
+
+  <!-- İhlal detay modalı -->
+  <div class="modal" id="detailModal" hidden>
+    <div class="modal-card">
+      <button class="modal-x" id="modalClose">✕</button>
+      <span class="modal-tag" id="mTag">İHLAL</span>
+      <h3 id="mTitle">—</h3>
+      <p class="modal-meta"><span id="mPersonel"></span> · <span id="mTarih"></span></p>
+      <div class="modal-sec"><h4>Tespit</h4><p id="mDetay"></p></div>
+      <div class="modal-sec"><h4>Kanuni Gerekçe</h4><p id="mGerekce"></p></div>
+    </div>
+  </div>
+
+  <!-- Yükleniyor örtüsü (analiz sırasında) -->
+  <div class="overlay" id="overlay" hidden>
+    <div class="spinner"></div>
+    <p id="overlayText">Denetleniyor…</p>
+  </div>
+
+  <!-- Açılış örtüsü: Pyodide (tarayıcı Python motoru) yüklenirken görünür -->
+  <div class="overlay boot" id="bootOverlay">
+    <div class="spinner"></div>
+    <p id="bootText">Denetim motoru hazırlanıyor…</p>
+    <p class="boot-sub">İlk açılışta motor tarayıcınıza inerken birkaç saniye sürebilir. Sonraki açılışlar hızlıdır.</p>
+  </div>
+
+  <footer class="site-foot">
+    <span>Dijital Müfettiş · PDKS Yasal Uyum Denetim Aracı</span>
+    <span>© 2026 — Tüm hakları saklıdır.</span>
+  </footer>
+
+  <!-- Tarayıcı içi Python çalışma zamanı (sunucu gerektirmez) -->
+  <script src="https://cdn.jsdelivr.net/pyodide/v0.26.4/full/pyodide.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

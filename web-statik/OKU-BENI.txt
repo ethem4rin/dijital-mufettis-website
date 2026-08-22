@@ -1,0 +1,57 @@
+========================================================================
+  DİJİTAL MÜFETTİŞ — WEB (STATİK / TARAYICIDA ÇALIŞAN SÜRÜM)
+  IHS gibi paylaşımlı hosting'e (public_html) yüklemek için hazırdır.
+========================================================================
+
+BU SÜRÜM NEDİR?
+---------------
+Sunucu gerektirmez. Analiz motoru (Python) doğrudan ZİYARETÇİNİN
+TARAYICISINDA çalışır (Pyodide / WebAssembly). Yani:
+  • Kurulum yok, .exe yok, antivirüs sorunu yok.
+  • Sadece bu klasördeki dosyaları hosting'ine atman yeterli.
+  • Yüklenen Excel kimseye gitmez; tamamen tarayıcıda işlenir (gizlilik +).
+
+
+ÖNCE YERELDE DENE (opsiyonel ama önerilir)
+------------------------------------------
+1) "test-yerel.bat" dosyasına çift tıkla.
+2) Tarayıcıda otomatik açılır. İlk açılışta "Denetim motoru
+   hazırlanıyor…" yazar (~5-10 sn, motor bir kez tarayıcıya iner).
+3) Bir .xlsx PDKS dosyası sürükle ve akışı dene.
+   (index.html'i doğrudan çift tıklama ÇALIŞMAZ — bu .bat şart,
+    çünkü motor dosyaları fetch ile yükleniyor.)
+
+
+HOSTING'E (public_html) YÜKLEME
+-------------------------------
+1) IHS kontrol paneline (cPanel) gir → "Dosya Yöneticisi" (File Manager).
+2) "public_html" klasörünü aç.
+3) Bu klasörün İÇİNDEKİ ŞU 6 DOSYAYI public_html'e yükle:
+      - index.html
+      - style.css
+      - app.js
+      - config.py
+      - analiz_motoru.py
+      - web_glue.py
+   (Klasörü değil, dosyaları. Hepsi aynı seviyede, public_html'in
+    içinde olmalı. .bat ve bu txt dosyasını yüklemene gerek yok.)
+4) Tarayıcıdan alan adına gir: https://senindomainin.com
+   Site açılır, ilk açılışta motor inerken birkaç saniye bekler.
+
+
+ÖNEMLİ NOTLAR
+-------------
+• Yalnızca .xlsx desteklenir. Elindeki dosya .xls / .ods ise Excel'de
+  "Farklı Kaydet → .xlsx" ile kaydet.
+• Ziyaretçinin internete erişimi olmalı (motor ve fontlar ilk açılışta
+  CDN'den iner; sonra tarayıcı önbelleğinden hızlı gelir).
+• Site açılıyor ama motor yüklenmiyorsa: hosting'in ".py" dosyalarını
+  düz metin olarak sunduğundan emin ol (çalıştırmaya çalışmamalı).
+  Sorun olursa bana söyle; dosyaları .py.txt olarak sunacak şekilde
+  küçük bir ayar yaparız.
+• HTTPS kullan (cPanel'de genelde ücretsiz "SSL/TLS" veya
+  "Let's Encrypt" ile tek tıkla açılır).
+
+
+DENETİM SONUÇLARI TAHMİNÎDİR; nihai değerlendirme yetkili uzmana aittir.
+© 2026 — Tüm hakları saklıdır.

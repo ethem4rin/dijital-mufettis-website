@@ -1,0 +1,23 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# Yüklenen kullanıcı dosyaları ve üretilen raporlar (KVKK — asla depoya girmez)
+uploads/
+test_data/
+*.xlsx
+*.xls
+*.xlsm
+*.ods
+
+# Geçici test çıktıları
+up.json
+up2.json
+cols.json
+result.json
+analyze_body.json
+rapor_indir.xlsx
+
+# Ortam
+.env
