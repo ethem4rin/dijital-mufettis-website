@@ -26,6 +26,8 @@ const state = {
   sektor: "Genel Sektör",
   sonuc: null,
   raporYolu: null,
+  dosyalar: [],       // Pyodide FS yolları (çoklu ay için birden çok)
+  dosyaAdlari: [],    // gerçek dosya adları (banner için)
 };
 
 const MAP_KEYS = ["ad", "soyad", "tarih", "giris", "cikis"];
@@ -119,20 +121,21 @@ async function initPy() {
 const dz = $("dropzone");
 $("browseBtn").addEventListener("click", (e) => { e.stopPropagation(); $("fileInput").click(); });
 dz.addEventListener("click", () => $("fileInput").click());
-$("fileInput").addEventListener("change", (e) => { if (e.target.files[0]) uploadFile(e.target.files[0]); });
+$("fileInput").addEventListener("change", (e) => { if (e.target.files.length) uploadFiles(e.target.files); });
 
 ["dragenter", "dragover"].forEach((ev) =>
   dz.addEventListener(ev, (e) => { e.preventDefault(); dz.classList.add("drag"); }));
 ["dragleave", "drop"].forEach((ev) =>
   dz.addEventListener(ev, (e) => { e.preventDefault(); dz.classList.remove("drag"); }));
-dz.addEventListener("drop", (e) => { if (e.dataTransfer.files[0]) uploadFile(e.dataTransfer.files[0]); });
+dz.addEventListener("drop", (e) => { if (e.dataTransfer.files.length) uploadFiles(e.dataTransfer.files); });
 
-async function uploadFile(file) {
+async function uploadFiles(fileList) {
   const st = $("uploadStatus");
-  const ext = "." + file.name.split(".").pop().toLowerCase();
-  if (ext !== ".xlsx") {
+  const files = Array.from(fileList);
+  const hatali = files.filter((f) => "." + f.name.split(".").pop().toLowerCase() !== ".xlsx");
+  if (hatali.length) {
     st.hidden = false; st.className = "upload-status err";
-    st.textContent = "Bu web sürümü yalnızca .xlsx destekler. Dosyanızı Excel'de 'Farklı Kaydet → .xlsx' ile kaydedip tekrar deneyin.";
+    st.textContent = "Bu web sürümü yalnızca .xlsx destekler (" + hatali[0].name + "). Excel'de 'Farklı Kaydet → .xlsx' ile kaydedip tekrar deneyin.";
     return;
   }
   if (!pyReady) {
@@ -140,14 +143,25 @@ async function uploadFile(file) {
     st.textContent = "Denetim motoru hâlâ yükleniyor, birkaç saniye sonra tekrar deneyin…";
     return;
   }
-  st.hidden = false; st.className = "upload-status load"; st.textContent = "Dosya çözümleniyor…";
-  showOverlay("Dosya çözümleniyor…");
+  st.hidden = false; st.className = "upload-status load";
+  st.textContent = files.length > 1 ? `${files.length} dosya çözümleniyor…` : "Dosya çözümleniyor…";
+  showOverlay(files.length > 1 ? `${files.length} dosya çözümleniyor…` : "Dosya çözümleniyor…");
   try {
-    const buf = new Uint8Array(await file.arrayBuffer());
-    pyodide.FS.writeFile("/tmp/pdks.xlsx", buf);
-    const data = JSON.parse(glue.oku("/tmp/pdks.xlsx"));
+    // Tüm dosyaları Pyodide diskine yaz; adlarına göre sırala (2026-01, 2026-02 …)
+    const sirali = files.slice().sort((a, b) => a.name.localeCompare(b.name, "tr"));
+    state.dosyalar = [];
+    state.dosyaAdlari = [];
+    for (let i = 0; i < sirali.length; i++) {
+      const buf = new Uint8Array(await sirali[i].arrayBuffer());
+      const yol = `/tmp/pdks_${i}.xlsx`;
+      pyodide.FS.writeFile(yol, buf);
+      state.dosyalar.push(yol);
+      state.dosyaAdlari.push(sirali[i].name);
+    }
+    // Tespit (sayfa/başlık/sütun) İLK dosyaya göre yapılır.
+    const data = JSON.parse(glue.oku(state.dosyalar[0]));
     if (data.error) throw new Error(data.error);
-    applyUpload(data, file.name);
+    applyUpload(data, state.dosyaAdlari);
     st.hidden = true;
     gotoStep(2);
   } catch (err) {
@@ -155,7 +169,7 @@ async function uploadFile(file) {
   } finally { hideOverlay(); }
 }
 
-function applyUpload(data, fileName) {
+function applyUpload(data, fileNames) {
   state.layout = data.layout;
   state.sheets = data.sayfalar || [];
   state.sheet = data.secili_sayfa;
@@ -164,11 +178,14 @@ function applyUpload(data, fileName) {
   state.guess = data.tahmin || {};
   state.flags = { soyad: data.soyad_birlesik_flag, cikis: data.cikis_birlesik_flag };
 
-  $("fbName").textContent = fileName;
+  const adlar = Array.isArray(fileNames) ? fileNames : [fileNames];
+  const cok = adlar.length > 1;
+  $("fbName").textContent = cok ? `${adlar.length} dosya (çoklu ay denetimi)` : adlar[0];
   const sayfaNot = state.sheets.length > 1 && state.sheet ? ` · Sayfa: ${state.sheet}` : "";
-  $("fbMeta").textContent = state.layout === "blocked"
+  const dosyaNot = cok ? ` · ${adlar.join(", ")}` : "";
+  $("fbMeta").textContent = (state.layout === "blocked"
     ? "Bloklu PDKS format tespit edildi" + sayfaNot
-    : `${state.columns.length} sütun tespit edildi` + sayfaNot;
+    : `${state.columns.length} sütun tespit edildi` + sayfaNot) + dosyaNot;
 
   const ss = $("sheetSelect"); ss.innerHTML = "";
   state.sheets.forEach((s) => {
@@ -325,6 +342,7 @@ async function runAnalysis() {
     MAP_KEYS.forEach((k) => { harita[k] = $("map-" + k).value; });
   }
   const payload = {
+    dosyalar: state.dosyalar,
     sheet: state.sheet,
     baslik_index: state.layout === "blocked" ? 0 : state.headerIndex,
     layout: state.layout,
@@ -364,9 +382,11 @@ function renderResults(data) {
   $("kpiIhlal").textContent = data.kpi.ihlal;
   $("kpiFm").textContent = data.kpi.fazla_mesai;
 
+  // Uyarılar rapor metninin en başında (⚠ ile) toplanır; "Müfettiş Notu"na
+  // kadar olan kısım tüm uyarı bloğunu (çok-satırlı dahil) içerir.
   const wb = $("warnBox");
-  const uyari = (data.rapor_metni || "").split("\n").filter((l) => l.trim().startsWith("⚠")).join("\n");
-  if (uyari) { wb.hidden = false; wb.textContent = uyari; } else { wb.hidden = true; }
+  const bas = (data.rapor_metni || "").split("Müfettiş Notu")[0].trim();
+  if (bas.includes("⚠")) { wb.hidden = false; wb.textContent = bas; } else { wb.hidden = true; }
 
   renderIhlaller(data.ihlaller || []);
   renderUcret(data.ucret_hesaplari || []);
@@ -508,6 +528,7 @@ $("detailModal").addEventListener("click", (e) => { if (e.target === $("detailMo
 
 $("newAudit").addEventListener("click", () => {
   state.vardiyalar = {}; state.ozel = {}; state.sonuc = null; state.raporYolu = null;
+  state.dosyalar = []; state.dosyaAdlari = [];
   $("fileInput").value = ""; $("donemBas").value = ""; $("donemBit").value = "";
   $("postaToggle").checked = false; $("vardiyaBox").hidden = true;
   renderVardiya(); renderOzel();

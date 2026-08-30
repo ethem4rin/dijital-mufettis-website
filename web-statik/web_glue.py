@@ -171,11 +171,20 @@ def denetle(payload_json):
         if not (0 < mola_kademeleri["esik1"] < mola_kademeleri["esik2"] < mola_kademeleri["esik3"]):
             return json.dumps({"error": "Saat eşikleri küçükten büyüğe sıralı olmalı (0 < eşik1 < eşik2 < eşik3)."})
 
-        # Raporu, yüklenen dosyanın bulunduğu klasöre (Pyodide FS) yazdır.
-        analiz_motoru.CIKTI_KLASORU = os.path.dirname(_DOSYA) or "/tmp"
+        # Kaynak: tek dosya YA DA birden çok dosya (çoklu ay). JS, tüm
+        # dosyaları Pyodide diskine yazıp yollarını 'dosyalar' ile gönderir.
+        # Motor liste verildiğinde hepsini tek denetimde birleştirir.
+        dosyalar = p.get("dosyalar") or ([_DOSYA] if _DOSYA else [])
+        dosyalar = [d for d in dosyalar if d]
+        if not dosyalar:
+            return json.dumps({"error": "Hiç dosya bulunamadı. Lütfen en az bir .xlsx yükleyin."})
+        kaynak = dosyalar[0] if len(dosyalar) == 1 else dosyalar
+        rapor_dir = os.path.dirname(dosyalar[0]) or "/tmp"
+
+        analiz_motoru.CIKTI_KLASORU = rapor_dir
         try:
             basari, mesaj, ihlaller, ucret = analiz_motoru.ana_analiz_sureci(
-                _DOSYA, mola_kademeleri, sektor, baslik_index, harita,
+                kaynak, mola_kademeleri, sektor, baslik_index, harita,
                 posta_var, vardiyalar if posta_var else {},
                 ozel, sheet_name=sheet, donem_bas=donem_bas, donem_bit=donem_bit,
             )
@@ -188,8 +197,7 @@ def denetle(payload_json):
         toplam_calisan = len(ucret)
         fazla_mesai_yapan = sum(1 for it in ucret if it["aylik_fm"] > 0)
         toplam_ihlal = sum(1 for it in ihlaller if it.get("seviye", "ihlal") == "ihlal")
-        rapor_yolu = os.path.join(analiz_motoru.CIKTI_KLASORU or os.path.dirname(_DOSYA) or "/tmp",
-                                  "denetim_sonuc_raporu.xlsx")
+        rapor_yolu = os.path.join(rapor_dir, "denetim_sonuc_raporu.xlsx")
 
         return json.dumps({
             "basari": True,

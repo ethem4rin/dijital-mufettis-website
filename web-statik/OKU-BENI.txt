@@ -41,6 +41,10 @@ HOSTING'E (public_html) YÜKLEME
 
 ÖNEMLİ NOTLAR
 -------------
+• ÇOKLU AY: Birden fazla ayı tek denetimde incelemek için birden çok
+  .xlsx dosyasını AYNI ANDA seç (veya hepsini birden sürükle). Program
+  hepsini birleştirir; haftalar dosya sınırında değil, dönem başından
+  itibaren kesintisiz sayılır (ay sonlarında kısmi hafta kalmaz).
 • Yalnızca .xlsx desteklenir. Elindeki dosya .xls / .ods ise Excel'de
   "Farklı Kaydet → .xlsx" ile kaydet.
 • Ziyaretçinin internete erişimi olmalı (motor ve fontlar ilk açılışta

@@ -2,18 +2,12 @@ import pandas as pd
 import os
 from datetime import datetime, timedelta
 import re
+import textwrap
 
-from . import config
+from . import config  # paket importu
 
-# =====================================================================
-# WEB SÜRÜMÜ EKİ — Excel rapor çıktı klasörü
-# =====================================================================
-# Masaüstü sürümü raporu her zaman kullanıcının Masaüstü'ne yazardı. Web
-# sürümünde her denetim kendi geçici iş klasörüne yazmalı ki sunucuda
-# çakışma olmasın ve dosya indirilebilsin. Backend, her istek öncesi bu
-# değişkeni o isteğe ait klasöre ayarlar (analizler kilit altında sırayla
-# çalıştığı için global kullanımı güvenlidir). None ise eski masaüstü
-# davranışına düşer.
+
+# WEB EKİ: rapor çıktı klasörü (backend/JS istek başına ayarlar; None=masaüstü davranışı)
 CIKTI_KLASORU = None
 
 
@@ -158,6 +152,42 @@ def saat_dk_metni(ondalik_saat):
     if saat:
         return f"{saat} saat"
     return f"{dk} dakika"
+
+
+def saat_metni(deger):
+    """Ham hücre değerini rapora yazılabilir 'HH:MM' biçimine indirger.
+
+    PDKS hücreleri saati bazen tam datetime olarak taşır
+    ('2026-06-30 09:27:05.720'); bu ham hâliyle ihlal metnine basıldığında
+    kopyala-yapıştır rapor okunmaz oluyordu.
+    """
+    s = str(deger).strip()
+    if not s or s.lower() in ("nan", "nat", "none"):
+        return "-"
+    m = re.search(r"\b(\d{1,2}):(\d{2})", s)
+    if m:
+        return f"{int(m.group(1)):02d}:{m.group(2)}"
+    return s
+
+
+def kisa_sure_metni(ondalik_saat):
+    """Tablo hücresi için KISA süre metni: 9.5 → '9s 30dk', 8.0 → '8s', 0 → '-'.
+
+    saat_dk_metni() ('9 saat 30 dakika') cümle içinde okunaklıdır ama sabit
+    genişlikli tablo hücresine sığmayıp sütunları birbirine geçiriyordu.
+    """
+    try:
+        toplam_dk = int(round(float(ondalik_saat) * 60))
+    except (TypeError, ValueError):
+        return "-"
+    if toplam_dk <= 0:
+        return "-"
+    saat, dk = divmod(toplam_dk, 60)
+    if saat and dk:
+        return f"{saat}s {dk:02d}dk"
+    if saat:
+        return f"{saat}s"
+    return f"{dk}dk"
 
 
 def _blok_tarih_coz(deger):
@@ -321,6 +351,87 @@ def tatil_takvimi_getir(yillar):
         else:
             eksik_yillar.append(yil)
     return ubgt, arife, eksik_yillar
+
+_GUN_ADLARI = {"pazartesi", "sali", "carsamba", "persembe", "cuma", "cumartesi", "pazar",
+                "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"}
+
+
+def _tarih_gibi(deger):
+    """Hücre GERÇEKTEN tarih mi? (Sadece sayı olan hücreler tarih sayılmaz.)
+
+    pd.to_datetime tek başına '8' gibi düz sayıları da tarihe çevirdiği için
+    sütun tespitinde yanlış pozitif üretir. Burada ayraçlı ya da Türkçe ay adlı
+    gerçek tarih biçimleri aranır.
+    """
+    if isinstance(deger, (datetime, pd.Timestamp)):
+        return True
+    if hasattr(deger, "year") and hasattr(deger, "month"):   # datetime.date
+        return True
+    s = str(deger).strip()
+    if not s or s.lower() in ("nan", "nat", "-", "none"):
+        return False
+    if re.match(r"^\d{1,2}[./\-]\d{1,2}[./\-]\d{2,4}\b", s):      # 01.01.2026
+        return True
+    if re.match(r"^\d{4}[./\-]\d{1,2}[./\-]\d{1,2}\b", s):        # 2026-01-01
+        return True
+    if tarih_string_parse_et(s):                                  # 1 Ocak 2026
+        return True
+    return False
+
+
+def _saat_gibi(deger):
+    """Hücre saat (HH:MM) ya da 'HH:MM - HH:MM' aralığı mı?"""
+    if hasattr(deger, "hour") and hasattr(deger, "minute") and not hasattr(deger, "year"):
+        return True   # datetime.time
+    s = str(deger).strip()
+    if not s or s.lower() in ("nan", "nat", "-", "none"):
+        return False
+    return bool(re.search(r"\b\d{1,2}:\d{2}\b", s))
+
+
+def _isim_gibi(deger):
+    """Hücre kişi adı gibi mi? (harf içerir, rakam/tarih/saat/gün adı değil)"""
+    s = str(deger).strip()
+    if len(s) < 3 or s.lower() in ("nan", "nat", "-", "none"):
+        return False
+    if _tarih_gibi(s) or _saat_gibi(s):
+        return False
+    if any(ch.isdigit() for ch in s):
+        return False
+    if sutun_ismini_normalize_et(s) in _GUN_ADLARI:
+        return False
+    return sum(ch.isalpha() for ch in s) >= 3
+
+
+def sutun_profili(df, ornek=200):
+    """Her sütunun İÇERİĞİNİ inceleyip 'ne olduğunu' oransal olarak çıkarır.
+
+    Başlık isimleri güvenilmez olabildiği için (yazım farkı, boş başlık, yanlış
+    başlık satırı) sütunun gerçekten ne taşıdığına bakılır. Döner:
+      {sutun: {"tarih": 0..1, "saat": 0..1, "isim": 0..1, "dolu": adet, "tekil": adet}}
+    """
+    profil = {}
+    for kol in df.columns:
+        try:
+            seri = df[kol].dropna()
+        except Exception:
+            continue
+        seri = seri[seri.astype(str).str.strip().ne("")]
+        if len(seri) > ornek:
+            seri = seri.head(ornek)
+        n = len(seri)
+        if n == 0:
+            profil[kol] = {"tarih": 0.0, "saat": 0.0, "isim": 0.0, "dolu": 0, "tekil": 0}
+            continue
+        t = sum(1 for v in seri if _tarih_gibi(v))
+        s = sum(1 for v in seri if _saat_gibi(v))
+        i = sum(1 for v in seri if _isim_gibi(v))
+        profil[kol] = {
+            "tarih": t / n, "saat": s / n, "isim": i / n,
+            "dolu": n, "tekil": int(seri.astype(str).nunique()),
+        }
+    return profil
+
 
 def sutun_ismini_normalize_et(sutun_adi):
     """Sütun isimlerindeki tüm boşlukları, Türkçe karakterleri ve özel işaretleri tamamen yok eder."""
@@ -532,49 +643,150 @@ def baslik_yapisini_coz(dosya_yolu, sheet_name=None):
         except Exception:
             df = pd.read_excel(dosya_yolu, sheet_name=sheet, header=baslik_satir_index, nrows=5)
         sutunlar = [str(c).strip() for c in df.columns if str(c).strip() and not str(c).startswith("Unnamed:")]
-        
-        tahmin = {"ad": "", "soyad": config.SOYAD_BIRLESIK_FLAG, "tarih": "", "giris": "", "cikis": ""}
-        
-        for s in sutunlar:
-            norm = sutun_ismini_normalize_et(s)
-            if not tahmin["tarih"] and any(h in norm for h in ["tarih", "activitydate", "gun", "date"]):
-                tahmin["tarih"] = s
-            elif not tahmin["giris"] and any(h in norm for h in ["girissaati", "isebaslama", "entry", "giris"]):
-                tahmin["giris"] = s
-            elif not tahmin["cikis"] and any(h in norm for h in ["cikissaati", "isbitisi", "exit", "cikis"]):
-                tahmin["cikis"] = s
-            elif not tahmin["giris"] and any(h in norm for h in ["giriscikis", "saatleri", "mesai", "hareket"]):
-                tahmin["giris"] = s
-                tahmin["cikis"] = config.CIKIS_BIRLESIK_FLAG
- 
-        for s in sutunlar:
-            norm = sutun_ismini_normalize_et(s)
-            if s in tahmin.values():
-                continue
-            if not tahmin["ad"] and any(h == norm for h in ["adsoyad", "personeladisoyadi", "name", "employee", "calisan"]):
-                tahmin["ad"] = s
-                break
-        
-        if not tahmin["ad"]:
-            for s in sutunlar:
-                norm = sutun_ismini_normalize_et(s)
-                if s in tahmin.values():
-                    continue
-                if not tahmin["ad"] and any(h == norm for h in ["ad", "adi", "isim"]):
-                    tahmin["ad"] = s
-                elif tahmin["soyad"] == config.SOYAD_BIRLESIK_FLAG and any(h == norm for h in ["soyad", "soyadi"]):
-                    tahmin["soyad"] = s
- 
-        if not tahmin["ad"] and sutunlar: tahmin["ad"] = sutunlar[0]
-        if not tahmin["tarih"] and len(sutunlar) > 1: tahmin["tarih"] = sutunlar[1]
-        if not tahmin["giris"] and len(sutunlar) > 2: tahmin["giris"] = sutunlar[2]
-        if not tahmin["cikis"] and len(sutunlar) > 3: tahmin["cikis"] = sutunlar[3]
- 
+
+        # Sütun İÇERİĞİNİ de görebilmek için daha çok satır oku (başlık isimleri
+        # yanıltıcı olabilir; asıl karar veriye bakılarak verilir).
+        try:
+            df_veri = pd.read_excel(dosya_yolu, sheet_name=sheet, engine='calamine',
+                                    header=baslik_satir_index, nrows=200)
+        except Exception:
+            try:
+                df_veri = pd.read_excel(dosya_yolu, sheet_name=sheet,
+                                        header=baslik_satir_index, nrows=200)
+            except Exception:
+                df_veri = df
+        df_veri.columns = df_veri.columns.astype(str).str.strip()
+        tahmin = sutunlari_tahmin_et(sutunlar, df_veri)
         return True, baslik_satir_index, sutunlar, tahmin
     except Exception as e:
         import traceback
         traceback.print_exc()
         return False, 0, [], {}
+
+
+# Başlık ismi ipuçları — puanlama tabanlı (ilk eşleşen değil, EN İYİ eşleşen kazanır)
+_BASLIK_IPUCU = {
+    "tarih":  [("tarih", 10), ("date", 10), ("gun", 6), ("activitydate", 12), ("zaman", 4)],
+    "giris":  [("girissaati", 12), ("giris", 10), ("entry", 8), ("isebaslama", 10),
+               ("baslangic", 6), ("in", 2)],
+    "cikis":  [("cikissaati", 12), ("cikis", 10), ("exit", 8), ("isbitisi", 10),
+               ("bitis", 6), ("out", 2)],
+    "ad":     [("adsoyad", 14), ("adisoyadi", 14), ("personeladisoyadi", 16),
+               ("personeladi", 13), ("personel", 9), ("calisanadi", 12), ("calisan", 8),
+               ("isim", 9), ("name", 9), ("employee", 9), ("adi", 8), ("ad", 7)],
+    "soyad":  [("soyadi", 14), ("soyad", 13), ("surname", 10), ("lastname", 10)],
+}
+# Kesinlikle personel adı OLMAYAN sütunlar (numara/kod alanları)
+_AD_YASAK = ("sicil", "kart", "id", "kod", "no", "numara", "tc", "gorev", "departman",
+             "birim", "sube", "durum", "aciklama", "mola", "fark", "mesai", "tatil")
+
+
+def sutunlari_tahmin_et(sutunlar, df_veri=None):
+    """Sütunları rol rol tahmin eder: başlık ismi + GERÇEK İÇERİK puanlaması.
+
+    Eski sürüm, isim sütununu bulamayınca körlemesine ilk sütunu ("sutunlar[0]")
+    personel adı kabul ediyordu. Tarihin ilk sütun olduğu dosyalarda (ör. bazı
+    PDKS çıktıları) bu, personel adının "01.01.2026 Perşembe" olmasına ve
+    "geçerli tarih veya çalışan verisi bulunamadı" hatasına yol açıyordu.
+
+    Artık her sütun için hem başlık ismi hem de içerik puanı hesaplanır; roller
+    en yüksek puanlı sütuna, çakışmasız biçimde dağıtılır. İçeriği uymayan
+    sütuna asla rol atanmaz (boş bırakılır → kullanıcı eşleştirme ekranından
+    seçer).
+    """
+    tahmin = {"ad": "", "soyad": config.SOYAD_BIRLESIK_FLAG, "tarih": "", "giris": "", "cikis": ""}
+    if not sutunlar:
+        return tahmin
+
+    profil = sutun_profili(df_veri) if df_veri is not None else {}
+
+    def ad_puani(s, rol):
+        norm = sutun_ismini_normalize_et(s)
+        en_iyi = 0
+        for anahtar, p in _BASLIK_IPUCU[rol]:
+            if norm == anahtar:
+                en_iyi = max(en_iyi, p + 6)     # tam eşleşme
+            elif anahtar in norm:
+                en_iyi = max(en_iyi, p)
+        return en_iyi
+
+    def icerik_puani(s, rol):
+        pr = profil.get(s)
+        if not pr or pr["dolu"] == 0:
+            return 0.0
+        if rol == "tarih":
+            return 14 * pr["tarih"] - 8 * pr["isim"]
+        if rol in ("giris", "cikis"):
+            return 14 * pr["saat"] - 10 * pr["tarih"] - 6 * pr["isim"]
+        if rol in ("ad", "soyad"):
+            return 14 * pr["isim"] - 12 * pr["tarih"] - 12 * pr["saat"]
+        return 0.0
+
+    def toplam(s, rol):
+        p = ad_puani(s, rol) + icerik_puani(s, rol)
+        if rol in ("ad", "soyad"):
+            norm = sutun_ismini_normalize_et(s)
+            # "Sicil No", "Kart No", "P_ID" gibi kimlik sütunları ad olarak seçilmez
+            if any(y in norm for y in _AD_YASAK) and ad_puani(s, rol) < 12:
+                p -= 14
+        return p
+
+    def _birlesik_mi(kolon):
+        """Sütun tek hücrede 'HH:MM - HH:MM' aralığı mı taşıyor?"""
+        if df_veri is None or kolon not in df_veri.columns:
+            return False
+        try:
+            ornekler = df_veri[kolon].dropna().head(40)
+        except Exception:
+            return False
+        if len(ornekler) == 0:
+            return False
+        eslesen = sum(1 for v in ornekler
+                      if re.search(r"\d{1,2}:\d{2}\s*[-–/|]\s*\d{1,2}:\d{2}", str(v)))
+        return eslesen >= max(1, len(ornekler) * 0.4)
+
+    # Rolleri, en güvenli olandan başlayarak çakışmasız dağıt.
+    kullanilan = set()
+    for rol, esik in (("tarih", 6.0), ("giris", 6.0), ("cikis", 6.0), ("ad", 6.0), ("soyad", 9.0)):
+        # Giriş sütunu tek başına giriş+çıkışı taşıyorsa ayrı çıkış sütunu ARAMA.
+        # (Aksi halde 'meal_duration' gibi alakasız bir saat sütunu çıkış sanılıyordu.)
+        if rol == "cikis" and tahmin["giris"] and _birlesik_mi(tahmin["giris"]):
+            tahmin["cikis"] = config.CIKIS_BIRLESIK_FLAG
+            continue
+        adaylar = []
+        for s in sutunlar:
+            if s in kullanilan:
+                continue
+            # SOYAD asla yalnızca içeriğe bakılarak seçilmez: başlığı gerçekten
+            # "Soyad" demiyorsa atanmaz. Aksi halde 'Firma', 'Görev', 'Şube' gibi
+            # metin sütunları soyad sanılıp isme ekleniyordu
+            # ("AHMET CANIAZ Müşteri Kabul Görevlisi").
+            if rol == "soyad" and ad_puani(s, "soyad") <= 0:
+                continue
+            adaylar.append((toplam(s, rol), s))
+        if not adaylar:
+            continue
+        adaylar.sort(key=lambda t: (-t[0], sutunlar.index(t[1])))
+        puan, sec = adaylar[0]
+        if puan >= esik:
+            tahmin[rol] = sec
+            kullanilan.add(sec)
+
+    # Giriş/çıkış tek sütunda birleşik olabilir ("08:00 - 17:00")
+    if tahmin["giris"] and not tahmin["cikis"] and _birlesik_mi(tahmin["giris"]):
+        tahmin["cikis"] = config.CIKIS_BIRLESIK_FLAG
+    if not tahmin["giris"]:
+        # "Giriş-Çıkış Saatleri" gibi tek birleşik sütun
+        for s in sutunlar:
+            if s in kullanilan:
+                continue
+            norm = sutun_ismini_normalize_et(s)
+            if any(h in norm for h in ["giriscikis", "saatleri", "hareket"]):
+                tahmin["giris"] = s
+                tahmin["cikis"] = config.CIKIS_BIRLESIK_FLAG
+                break
+
+    return tahmin
 
 def layout_dedektoru(excel_yolu, sheet_name=None):
     """
@@ -619,6 +831,53 @@ def layout_dedektoru(excel_yolu, sheet_name=None):
     except Exception:
         return 'tabular'  # Fallback
 
+def _eslestirme_tanisi(df, profil, harita, sorunlu_rol):
+    """Eşleştirme çözülemediğinde KULLANIŞLI bir hata metni üretir.
+
+    Eski mesaj ("geçerli tarih veya çalışan verisi bulunamadı") kullanıcıya
+    neyin yanlış olduğunu söylemiyordu. Burada hangi sütunun seçildiği, o
+    sütunda ne bulunduğu ve hangi sütunun seçilmesi gerektiği yazılır.
+    """
+    etiket = {"tarih": "Tarih", "ad": "Personel Adı",
+              "giris": "Giriş Saati", "cikis": "Çıkış Saati"}.get(sorunlu_rol, sorunlu_rol)
+    secili = harita.get(sorunlu_rol)
+    satirlar = [f"Sütun eşleştirmesi çözülemedi: '{etiket}' sütunu belirlenemedi.", ""]
+    if secili:
+        pr = profil.get(secili)
+        if pr:
+            satirlar.append(
+                f"Seçilen sütun: '{secili}' → {pr['dolu']} dolu satırın "
+                f"%{pr['tarih']*100:.0f}'i tarih, %{pr['saat']*100:.0f}'i saat, "
+                f"%{pr['isim']*100:.0f}'i isim görünümünde.")
+        else:
+            satirlar.append(f"Seçilen sütun: '{secili}' → dosyada bulunamadı.")
+    else:
+        satirlar.append("Bu rol için hiçbir sütun seçilmemiş.")
+
+    # Dosyada bu role uyan sütun var mı?
+    oneriler = []
+    for s, pr in profil.items():
+        if pr["dolu"] == 0:
+            continue
+        if sorunlu_rol == "tarih" and pr["tarih"] >= 0.5:
+            oneriler.append(f"'{s}' (%{pr['tarih']*100:.0f} tarih)")
+        elif sorunlu_rol == "ad" and pr["isim"] >= 0.5:
+            oneriler.append(f"'{s}' (%{pr['isim']*100:.0f} isim)")
+        elif sorunlu_rol in ("giris", "cikis") and pr["saat"] >= 0.5:
+            oneriler.append(f"'{s}' (%{pr['saat']*100:.0f} saat)")
+    satirlar.append("")
+    if oneriler:
+        satirlar.append("Bu role uyan sütun(lar): " + ", ".join(oneriler[:5]))
+        satirlar.append("Sütun eşleştirme ekranına dönüp bu sütunu seçin.")
+    else:
+        satirlar.append("Dosyada bu role uyan hiçbir sütun bulunamadı.")
+        satirlar.append("Doğru sayfayı ve başlık satırını seçtiğinizden emin olun; "
+                        "başlık satırı yanlışsa tüm sütunlar anlamsız görünür.")
+    satirlar.append("")
+    satirlar.append("Dosyadaki sütunlar: " + ", ".join(str(c) for c in list(df.columns)[:15]))
+    return "\n".join(satirlar)
+
+
 def pdks_excel_oku_gudumlu(dosya_yolu, baslik_index, harita, sheet_name=None):
     # Sayfayı bir kez çöz (None ise otomatik seç), tüm alt-okumalarda kullan
     sheet = _sayfa_coz(dosya_yolu, sheet_name)
@@ -645,20 +904,92 @@ def pdks_excel_oku_gudumlu(dosya_yolu, baslik_index, harita, sheet_name=None):
             df = pd.read_excel(dosya_yolu, sheet_name=sheet, header=baslik_index)
         df.columns = df.columns.astype(str).str.strip()
 
+        # === EŞLEŞTİRME DOĞRULAMA VE OTOMATİK ONARIM ===
+        # Kullanıcı (ya da otomatik tahmin) yanlış sütun seçtiyse analiz
+        # "geçerli tarih veya çalışan verisi bulunamadı" diye patlıyordu.
+        # Artık seçilen sütunun İÇERİĞİ kontrol edilir; uymuyorsa dosyadaki
+        # doğru sütun bulunup sessizce düzeltilir ve kullanıcı bilgilendirilir.
+        harita = dict(harita or {})
+        onarim = []
+        profil = sutun_profili(df)
+
+        # Onarım kaynağı: başlık ismi + içerik puanlamasıyla yapılan tam tahmin.
+        # (Giriş/Çıkış sırası burada sütun sırasına göre korunur, ters dönmez.)
+        _oto = sutunlari_tahmin_et([str(c) for c in df.columns], df)
+
+        def _en_iyi(rol, haric=()):
+            aday = _oto.get(rol)
+            if aday and aday in df.columns and aday not in haric:
+                return aday
+            return None
+
+        def _uygun_mu(kolon, rol):
+            """Seçilen sütunun içeriği rolüne uyuyor mu?"""
+            if not kolon or kolon not in df.columns:
+                return False
+            pr = profil.get(kolon)
+            if not pr or pr["dolu"] == 0:
+                return False
+            if rol == "tarih":
+                return pr["tarih"] >= 0.3
+            if rol in ("giris", "cikis"):
+                return pr["saat"] >= 0.3 or pr["tarih"] >= 0.3
+            if rol == "ad":
+                return pr["isim"] >= 0.3 or (pr["tarih"] < 0.3 and pr["saat"] < 0.3)
+            return True
+
+        # Rol rol doğrula → gerekiyorsa onar
+        for rol, etiket in (("tarih", "Tarih"), ("ad", "Personel"),
+                            ("giris", "Giriş"), ("cikis", "Çıkış")):
+            secili = harita.get(rol)
+            if rol == "cikis" and secili == config.CIKIS_BIRLESIK_FLAG:
+                continue
+            if _uygun_mu(secili, rol):
+                continue
+            yedek = _en_iyi(rol, haric={v for k, v in harita.items()
+                                        if k != rol and isinstance(v, str)})
+            if yedek:
+                onarim.append(
+                    f"'{etiket}' için seçilen sütun "
+                    + (f"('{secili}') bu role uymuyordu" if secili else "boştu")
+                    + f"; dosyadaki '{yedek}' sütunu otomatik kullanıldı.")
+                harita[rol] = yedek
+                # Ad sütunu onarıldıysa SOYAD da bu dosyanın kendi yapısına
+                # göre yeniden belirlenir. Aksi halde adı/soyadı ayrı tutan bir
+                # dosyada isimler yarım kalıyordu ("AHMET" ← "AHMET CEYHAN").
+                if rol == "ad":
+                    _oto_soyad = _oto.get("soyad")
+                    if _oto_soyad and _oto_soyad != config.SOYAD_BIRLESIK_FLAG \
+                            and _oto_soyad in df.columns and _oto_soyad != yedek:
+                        harita["soyad"] = _oto_soyad
+                        onarim.append(f"'Soyad' için dosyadaki '{_oto_soyad}' "
+                                      "sütunu otomatik kullanıldı.")
+                    else:
+                        harita["soyad"] = config.SOYAD_BIRLESIK_FLAG
+
+        if onarim:
+            print("[EŞLEŞTİRME ONARIMI] " + " | ".join(onarim))
+
         df_yeni = pd.DataFrame()
-        
+
         secilen_ad = harita.get("ad")
         secilen_soyad = harita.get("soyad")
+        if not secilen_ad or secilen_ad not in df.columns:
+            return None, _eslestirme_tanisi(df, profil, harita, "ad")
         if secilen_soyad and secilen_soyad != config.SOYAD_BIRLESIK_FLAG and secilen_soyad in df.columns:
             df_yeni["ad_soyad"] = df[secilen_ad].astype(str).str.strip() + " " + df[secilen_soyad].astype(str).str.strip()
         else:
             df_yeni["ad_soyad"] = df[secilen_ad]
-            
+
+        if not harita.get("tarih") or harita.get("tarih") not in df.columns:
+            return None, _eslestirme_tanisi(df, profil, harita, "tarih")
         df_yeni["tarih"] = df[harita.get("tarih")]
-        
+
         secilen_giris = harita.get("giris")
         secilen_cikis = harita.get("cikis")
-        
+        if not secilen_giris or secilen_giris not in df.columns:
+            return None, _eslestirme_tanisi(df, profil, harita, "giris")
+
         if secilen_cikis == config.CIKIS_BIRLESIK_FLAG:
             girisler, cikislar = [], []
             for val in df[secilen_giris]:
@@ -676,12 +1007,70 @@ def pdks_excel_oku_gudumlu(dosya_yolu, baslik_index, harita, sheet_name=None):
             df_yeni["giris"] = girisler
             df_yeni["cikis"] = cikislar
         else:
+            if not secilen_cikis or secilen_cikis not in df.columns:
+                return None, _eslestirme_tanisi(df, profil, harita, "cikis")
             df_yeni["giris"] = df[secilen_giris].fillna("-")
             df_yeni["cikis"] = df[secilen_cikis].fillna("-")
-            
+
+        # Otomatik onarım notları motora taşınır (kullanıcı uyarı olarak görür)
+        df_yeni.attrs["onarim"] = onarim
+        df_yeni.attrs["tani"] = {"profil": profil, "harita": harita,
+                                 "sutunlar": [str(c) for c in df.columns]}
         return df_yeni, "Başarılı"
     except Exception as e:
-        return None, f"Excel haritalanırken hata oluştu: {str(e)}"
+        return None, (f"Excel haritalanırken hata oluştu: {str(e)}\n\n"
+                      "Sütun eşleştirme ekranına dönüp Personel / Tarih / Giriş / Çıkış "
+                      "sütunlarını elle seçmeyi deneyin.")
+
+def coklu_excel_oku(yollar, baslik_index, harita, sheet_name=None):
+    """Birden çok PDKS dosyasını okuyup TEK bir tabloda birleştirir.
+
+    Kullanım amacı: 12 ayın her biri ayrı dosyadaysa (2026-01.xlsx …
+    2026-12.xlsx) hepsi birden yüklenip tek denetim olarak incelenebilsin.
+    Haftalar dosya sınırlarında değil, dönem başından itibaren kesintisiz
+    sayıldığı için ay sonlarında kısmi hafta kalmaz.
+
+    Sütun eşleştirmesi (harita) ilk dosyaya göre yapılır; farklı sütun adları
+    taşıyan dosyalarda okuma katmanındaki otomatik onarım devreye girer, yani
+    her dosya kendi yapısına göre çözülür.
+
+    Döner: (df, mesaj). df.attrs içinde 'onarim' (uyarılar) ve 'tani' bulunur.
+    """
+    parcalar, notlar, hatalar = [], [], []
+    for yol in yollar:
+        ad = os.path.basename(yol)
+        try:
+            d, msj = pdks_excel_oku_gudumlu(yol, baslik_index, harita, sheet_name=None)
+        except Exception as e:
+            d, msj = None, str(e)
+        if d is None or d.empty:
+            hatalar.append(f"• {ad}: {str(msj).splitlines()[0] if msj else 'okunamadı'}")
+            continue
+        for n in d.attrs.get("onarim", []):
+            notlar.append(f"[{ad}] {n}")
+        d = d.copy()
+        d["_kaynak"] = ad
+        parcalar.append(d)
+
+    if not parcalar:
+        return None, ("Seçilen dosyaların hiçbiri okunamadı:\n\n" + "\n".join(hatalar))
+
+    df = pd.concat(parcalar, ignore_index=True)
+
+    # NOT: Mükerrer satır ayıklaması ana_analiz_sureci içinde TEK dosya için de
+    # yapılır; burada tekrar edilmez.
+    df = df.reset_index(drop=True)
+
+    if hatalar:
+        notlar.append("Şu dosya(lar) okunamadı ve denetim dışı kaldı:\n" + "\n".join(hatalar))
+    notlar.append(f"{len(parcalar)} dosya birleştirildi: "
+                  + ", ".join(sorted({str(k) for k in df['_kaynak'].unique()})))
+
+    df = df.drop(columns=["_kaynak"])
+    df.attrs["onarim"] = notlar
+    df.attrs["tani"] = parcalar[0].attrs.get("tani", {})
+    return df, "Başarılı"
+
 
 def hafta_fm_hesapla(toplam_saat, haftalik_limit):
     """Bir haftanın fazla mesaisini 30 dk kademeli yuvarlama ile hesaplar.
@@ -718,31 +1107,101 @@ def ana_analiz_sureci(pdks_yolu, mola_kademeleri, sektor, baslik_index, harita, 
     if ozel_durumlar is None:
         ozel_durumlar = {}
 
-    df_pdks, mesaj = pdks_excel_oku_gudumlu(pdks_yolu, baslik_index, harita, sheet_name=sheet_name)
+    # pdks_yolu tek bir dosya yolu ya da DOSYA LİSTESİ olabilir. Liste
+    # verildiğinde tüm dosyalar okunup tek tabloda birleştirilir (12 ay 12 ayrı
+    # dosyaysa hepsi birden denetlenebilsin diye).
+    if isinstance(pdks_yolu, (list, tuple, set)):
+        _yollar = [y for y in pdks_yolu if y]
+        if not _yollar:
+            return False, "Hiç dosya seçilmedi.", [], []
+        if len(_yollar) == 1:
+            df_pdks, mesaj = pdks_excel_oku_gudumlu(_yollar[0], baslik_index, harita,
+                                                    sheet_name=sheet_name)
+        else:
+            df_pdks, mesaj = coklu_excel_oku(_yollar, baslik_index, harita,
+                                             sheet_name=sheet_name)
+    else:
+        df_pdks, mesaj = pdks_excel_oku_gudumlu(pdks_yolu, baslik_index, harita,
+                                                sheet_name=sheet_name)
     if df_pdks is None:
         return False, mesaj, [], []
     
-    if not df_pdks["tarih"].dropna().empty:
-        sample = df_pdks["tarih"].dropna().iloc[0]
-        if isinstance(sample, str):
-            sample_clean = sample.strip()
-            if "-" in sample_clean and sample_clean.split("-")[0].isdigit() and len(sample_clean.split("-")[0]) == 4:
-                df_pdks["tarih"] = pd.to_datetime(df_pdks["tarih"], errors='coerce')
-            else:
-                df_pdks["tarih"] = pd.to_datetime(df_pdks["tarih"], errors='coerce', dayfirst=True, format='mixed')
-        else:
-            df_pdks["tarih"] = pd.to_datetime(df_pdks["tarih"], errors='coerce')
+    # === TARİH SÜTUNUNU ESNEK ÇÖZ ===
+    # PDKS tarihleri çok farklı biçimlerde gelir; en zorlusu tarihin yanına
+    # Türkçe GÜN ADI eklenmiş olmasıdır ("01.01.2026 Perşembe"). Bu, standart
+    # pd.to_datetime'ı bozup TÜM satırları NaT yapar ve "veri bulunamadı"
+    # hatasına yol açar. _blok_tarih_coz gün adını ayıklar; Türkçe ay adlı
+    # ("1 Mart 2026"), ISO ve sayısal biçimleri de aynı mantıkla çözer.
+    _okuma_notlari = list(df_pdks.attrs.get("onarim", []))
+    _tani = df_pdks.attrs.get("tani", {})
+
+    _tser = df_pdks["tarih"]
+    if pd.api.types.is_datetime64_any_dtype(_tser):
+        pass  # Excel tarihi zaten datetime olarak saklamış
+    elif _tser.dropna().empty:
+        df_pdks["tarih"] = pd.to_datetime(_tser, errors="coerce")
     else:
-        df_pdks["tarih"] = pd.to_datetime(df_pdks["tarih"], errors='coerce')
-        
+        df_pdks["tarih"] = pd.to_datetime(_tser.map(_blok_tarih_coz), errors="coerce")
+
+    _ham_satir = len(df_pdks)
+    _tarih_bos = int(df_pdks["tarih"].isna().sum())
     df_pdks = df_pdks[df_pdks["tarih"].notna()]
+    _isim_oncesi = len(df_pdks)
     df_pdks = df_pdks.dropna(subset=["ad_soyad"])
     df_pdks = df_pdks[df_pdks["ad_soyad"].astype(str).str.strip() != ""]
-    
+    _isim_bos = _isim_oncesi - len(df_pdks)
+
+    # Kaynak dosyalarda personel adı alanına yanlışlıkla saat/tarih düşmüş
+    # artık satırlar olabiliyor (ör. "19:07 17:07" adında sahte bir personel).
+    # Bunlar denetimi kirletmesin diye ayıklanır.
+    _bozuk_ad = df_pdks["ad_soyad"].astype(str).map(
+        lambda s: _saat_gibi(s) or _tarih_gibi(s))
+    _bozuk_adet = int(_bozuk_ad.sum())
+    if _bozuk_adet:
+        _bozuk_ornek = sorted(set(df_pdks.loc[_bozuk_ad, "ad_soyad"].astype(str)))[:3]
+        df_pdks = df_pdks[~_bozuk_ad]
+
+    # === MÜKERRER KAYIT AYIKLAMA (fazla mesai şişmesini önler) ===
+    # Aynı personel + aynı tarih + aynı giriş + aynı çıkış = fiziken imkânsız
+    # ikinci bir kayıttır (PDKS dışa aktarım artığı ya da aynı verinin iki
+    # dosyada birden bulunması). İki kez sayılırsa o günün tamamı haftalık
+    # toplama ikinci kez eklenir ve fazla mesai bir vardiya kadar şişer.
+    _mukerrer_oncesi = len(df_pdks)
+    df_pdks = df_pdks.drop_duplicates(subset=["ad_soyad", "tarih", "giris", "cikis"],
+                                      keep="first")
+    _mukerrer = _mukerrer_oncesi - len(df_pdks)
+
     df_pdks = df_pdks.sort_values(by=["ad_soyad", "tarih"]).reset_index(drop=True)
 
     if df_pdks.empty:
-        return False, "Eşleştirilen sütunlara göre geçerli tarih veya çalışan verisi bulunamadı!", [], []
+        # Kullanışlı teşhis: hangi aşamada kaç satır düştü, hangi sütun seçilmişti,
+        # dosyada bunun yerine hangi sütun seçilmeliydi?
+        h = _tani.get("harita", {})
+        prof = _tani.get("profil", {})
+        msj = ["Eşleştirilen sütunlara göre geçerli veri bulunamadı.", ""]
+        msj.append(f"Okunan satır: {_ham_satir}")
+        if _tarih_bos:
+            msj.append(f"• {_tarih_bos} satır TARİH çözülemediği için düştü "
+                       f"(seçilen tarih sütunu: '{h.get('tarih', '-')}').")
+        if _isim_bos:
+            msj.append(f"• {_isim_bos} satır PERSONEL adı boş olduğu için düştü "
+                       f"(seçilen personel sütunu: '{h.get('ad', '-')}').")
+        t_oneri = [s for s, p in prof.items() if p.get("dolu") and p.get("tarih", 0) >= 0.5]
+        a_oneri = [s for s, p in prof.items() if p.get("dolu") and p.get("isim", 0) >= 0.5]
+        msj.append("")
+        if t_oneri:
+            msj.append("Tarih için uygun sütun(lar): " + ", ".join(f"'{s}'" for s in t_oneri[:5]))
+        if a_oneri:
+            msj.append("Personel için uygun sütun(lar): " + ", ".join(f"'{s}'" for s in a_oneri[:5]))
+        if not t_oneri and not a_oneri:
+            msj.append("Dosyada tarih/personel içeren sütun bulunamadı. Yanlış SAYFA ya da "
+                       "yanlış BAŞLIK SATIRI seçilmiş olabilir.")
+        else:
+            msj.append("Sütun eşleştirme ekranına dönüp bu sütunları seçin.")
+        if _tani.get("sutunlar"):
+            msj.append("")
+            msj.append("Dosyadaki sütunlar: " + ", ".join(_tani["sutunlar"][:15]))
+        return False, "\n".join(msj), [], []
 
     # === DENETİM DÖNEMİ FİLTRESİ ===
     # donem_bas / donem_bit "GG.AA.YYYY" biçiminde string (veya None) gelir.
@@ -775,6 +1234,23 @@ def ana_analiz_sureci(pdks_yolu, mola_kademeleri, sektor, baslik_index, harita, 
     veri_yillari = sorted(df_pdks["tarih"].dt.year.unique())
     ubgt_set, arife_set, eksik_yillar = tatil_takvimi_getir(veri_yillari)
     uyarilar = []
+    for _n in _okuma_notlari:
+        # Sütun onarımı olan notlar uyarı; dosya birleştirme bilgisi düz not.
+        if "otomatik kullanıldı" in _n:
+            uyarilar.append("SÜTUN OTOMATİK DÜZELTİLDİ: " + _n +
+                            " Sonuçlar yanlışsa eşleştirme ekranından sütunu elle seçin.")
+        else:
+            uyarilar.append(_n)
+    if _mukerrer:
+        uyarilar.append(
+            f"{_mukerrer} satır, birebir aynı kaydın tekrarı olduğu için (aynı personel, "
+            "aynı tarih, aynı giriş ve çıkış saati) tek kayda indirildi. Bu satırlar iki kez "
+            "sayılsaydı fazla mesai gerçekte olduğundan fazla hesaplanırdı.")
+    if _bozuk_adet:
+        uyarilar.append(
+            f"{_bozuk_adet} satırda personel adı yerine saat/tarih değeri bulunduğu için "
+            f"bu satırlar denetim dışı bırakıldı (örn: {', '.join(_bozuk_ornek)}). "
+            "Bu, kaynak PDKS dosyasındaki bozuk kayıtlardan kaynaklanır.")
     if eksik_yillar:
         uyarilar.append(
             "DİKKAT: Şu yıl(lar) için dini bayram (Ramazan/Kurban) takvimi tanımlı değil: "
@@ -792,10 +1268,17 @@ def ana_analiz_sureci(pdks_yolu, mola_kademeleri, sektor, baslik_index, harita, 
     # Kişi bazlı UBGT takip sayaçları
     calisan_ubgt_yevmiye = {}
     calisan_ubgt_mesai = {}
-    
+
     # Kişi bazlı Hafta Tatili hak ediş sayaçları
     calisan_ht_ek_yevmiye = {}
     calisan_ht_asan_mesai = {}
+
+    # === ÇOK AYLIK (yıllık) DOSYA DESTEĞİ ===
+    # 12 aylık tek bir PDKS dosyası yüklenebilsin diye UBGT mesaisi ve hafta
+    # tatili yevmiyeleri AY BAZINDA da biriktirilir. Böylece sonuç ekranında
+    # dönem (ay) seçilerek o aya ait hak edişler ayrı ayrı görülebilir.
+    calisan_ubgt_mesai_ay = {}   # {calisan: {"2026-01": saat, ...}}
+    calisan_ht_ay = {}           # {calisan: {"2026-01": yevmiye, ...}}
 
     # Kişi bazlı HAFTA TATİLİ (7 gün aralıksız çalışma) sayaçları — Md. 46.
     # Hafta tatili artık "Pazar" gününe bağlı DEĞİLDİR; işçinin dinlenmeden
@@ -830,6 +1313,10 @@ def ana_analiz_sureci(pdks_yolu, mola_kademeleri, sektor, baslik_index, harita, 
             calisan_ardisik_gun[calisan] = 0
             calisan_son_calisma_tarihi[calisan] = None
 
+        calisan_ubgt_mesai_ay.setdefault(calisan, {})
+        calisan_ht_ay.setdefault(calisan, {})
+        _ay_anahtari = satir.tarih.strftime("%Y-%m")   # kaydın ait olduğu ay
+
         if calisan not in calisan_gece_sayac:
             calisan_gece_sayac[calisan] = 0
             son_tarih_takip[calisan] = None
@@ -859,6 +1346,7 @@ def ana_analiz_sureci(pdks_yolu, mola_kademeleri, sektor, baslik_index, harita, 
                 if calisan_ardisik_gun[calisan] >= 7:
                     # Tam hafta tatili yevmiyesi (1.5 gün → toplam 2.5 yevmiye)
                     calisan_ht_ek_yevmiye[calisan] += 1.5
+                    calisan_ht_ay[calisan][_ay_anahtari] = calisan_ht_ay[calisan].get(_ay_anahtari, 0.0) + 1.5
                     ihlal_listesi.append({
                         "personel": calisan,
                         "tarih": tarih_str,
@@ -906,7 +1394,7 @@ def ana_analiz_sureci(pdks_yolu, mola_kademeleri, sektor, baslik_index, harita, 
                 "tarih": tarih_str,
                 "tip": "Vardiya Rotasyon Düzeni İhlali",
                 "kategori": config.KAT_VARDIYA_ROTASYON,
-                "detay": f"{calisan} isimli personel, üst üste {calisan_gece_sayac[calisan]} gün boyunca Gece Vardiyasında çalıştırılarak yasal üst sınır olan ardışık 2 gece sınırını aşmıştır.",
+                "detay": f"{calisan} isimli personel, {tarih_str} tarihi itibarıyla üst üste {calisan_gece_sayac[calisan]} gün boyunca Gece Vardiyasında çalıştırılarak yasal üst sınır olan ardışık 2 gece sınırını aşmıştır.",
                 "gerekce": "KANUNİ GEREKÇE:\nPostalar Halinde İşçi Çalıştırılarak Yürütülen İşlere İlişkin Yönetmelik Madde 7 uyarınca; işçiler gece postalarında üst üste en fazla iki gece çalıştırılabilir. Gece ve gündüz postalarının dönüşümlü olarak en geç iki haftada bir değiştirilmesi zorunludur."
             })
 
@@ -938,6 +1426,8 @@ def ana_analiz_sureci(pdks_yolu, mola_kademeleri, sektor, baslik_index, harita, 
                 
             if u_mesai > 0:
                 calisan_ubgt_mesai[calisan] += u_mesai
+                calisan_ubgt_mesai_ay[calisan][_ay_anahtari] = (
+                    calisan_ubgt_mesai_ay[calisan].get(_ay_anahtari, 0.0) + u_mesai)
 
             # Ardışık Dinlenme Kontrolleri
             if calisan in son_cikis_takip:
@@ -965,7 +1455,7 @@ def ana_analiz_sureci(pdks_yolu, mola_kademeleri, sektor, baslik_index, harita, 
                             excel_ihlal_metni += f"Vardiya değişim arası yasal 11 saatlik dinlenme ihlali. "
                             ihlal_listesi.append({
                                 "personel": calisan, "tarih": tarih_str, "tip": "Vardiya Geçiş Süresi İhlali (11 Saat)", "kategori": config.KAT_DINLENME_11,
-                                "detay": f"{calisan} isimli personel, bir önceki [{onceki_vardiya_adi}] vardiyasından çıkış yaptıktan sonra kesintisiz olarak sadece {saat_dk_metni(dinlenme_saat)} dinlenebilmiş ve doğrudan yeni [{aktuel_vardiya_adi}] vardiyasına başlatılmıştır.",
+                                "detay": f"{calisan} isimli personel, {tarih_str} tarihinde bir önceki [{onceki_vardiya_adi}] vardiyasından çıkış yaptıktan sonra kesintisiz olarak sadece {saat_dk_metni(dinlenme_saat)} dinlenebilmiş ve doğrudan yeni [{aktuel_vardiya_adi}] vardiyasına başlatılmıştır.",
                                 "gerekce": "KANUNİ GEREKÇE:\nPostalar Halinde İşçi Çalıştırılarak Yürütülen İşlere İlişkin Yönetmelik Madde 9 uyarınca; posta değişimlerinde işçiler kesintisiz en az 11 saat dinlendirilmeden başka bir postada (vardiyada) çalıştırılamaz."
                             })
                     else:
@@ -973,7 +1463,7 @@ def ana_analiz_sureci(pdks_yolu, mola_kademeleri, sektor, baslik_index, harita, 
                             excel_ihlal_metni += f"Mesailer arası yasal 12 saatlik dinlenme ihlali. "
                             ihlal_listesi.append({
                                 "personel": calisan, "tarih": tarih_str, "tip": "Mesailer Arasi Dinlenme Eksikligi (12 Saat)", "kategori": config.KAT_DINLENME_12,
-                                "detay": f"{calisan} isimli personel, iki ardışık mesai günü arasında yasal 12 saatlik asgari dinlenme barajını dolduramamıştır. Personelin fiili dinlenme süresi {saat_dk_metni(dinlenme_saat)}.",
+                                "detay": f"{calisan} isimli personel, {tarih_str} tarihinde iki ardışık mesai günü arasında yasal 12 saatlik asgari dinlenme barajını dolduramamıştır. Personelin fiili dinlenme süresi {saat_dk_metni(dinlenme_saat)}.",
                                 "gerekce": "KANUNİ GEREKÇE:\n4857 Sayılı İş Kanunu Madde 68 uyarınca, postalar halinde çalışma DIŞINDAKI normal düzende işçinin iki mesaisi arasında kesintisiz en az 12 saat dinlenme sağlanmalıdır."
                             })
             
@@ -1013,7 +1503,7 @@ def ana_analiz_sureci(pdks_yolu, mola_kademeleri, sektor, baslik_index, harita, 
                 excel_ihlal_metni += f"Günlük {gunluk_limit:g} saat sınırı aşılmış ({saat_dk_metni(toplam_s)}). "
                 ihlal_listesi.append({
                     "personel": calisan, "tarih": tarih_str, "tip": f"Gunluk {gunluk_limit:g} Saat Siniri Asimi", "kategori": config.KAT_GUNLUK_SINIR,
-                    "detay": f"{calisan} isimli personel {tarih_str} tarihinde saat {g_saat}'de mesaiye başlamış ve saat {c_saat}'de işten çıkış yapmıştır. Günlük net çalışma süresi mola düşüldükten sonra {saat_dk_metni(toplam_s)} olarak saptanmıştır.",
+                    "detay": f"{calisan} isimli personel {tarih_str} tarihinde saat {saat_metni(g_saat)}'de mesaiye başlamış ve saat {saat_metni(c_saat)}'de işten çıkış yapmıştır. Günlük net çalışma süresi mola düşüldükten sonra {saat_dk_metni(toplam_s)} olarak saptanmıştır.",
                     "gerekce": f"KANUNI GEREKCE:\n4857 Sayılı İş Kanunu Madde 63 uyarınca, yer altı maden işlerinde günlük çalışma süresi ara dinlenmeler hariç 7.5 saati aşamaz. Bu sınırın aşılması durumunda idari para cezası ve işçi haklı fesih sebebi doğmaktadır." if sektor == "Madencilik" else f"KANUNI GEREKCE:\n4857 Sayılı İş Kanunu Madde 63 uyarınca, günlük çalışma süresi her ne şekilde olursa olsun 11 saati aşamaz. Bu sınırın aşılması durumunda idari para cezası ve işçi haklı fesih sebebi doğmaktadır."
                 })
             
@@ -1027,14 +1517,14 @@ def ana_analiz_sureci(pdks_yolu, mola_kademeleri, sektor, baslik_index, harita, 
                 ihlal_listesi.append({
                     "personel": calisan, "tarih": tarih_str, "tip": "Gece 7.5s Aşımı — Yazılı Onay Denetimi", "kategori": config.KAT_GECE_ONAY,
                     "seviye": "uyari",
-                    "detay": f"{calisan} isimli personel {tarih_str} tarihindeki gece çalışmasında saat {g_saat} - {c_saat} arasında görev yapmıştır. Gece dönemine (20:00 - 06:00) isabet eden net çalışma süresi {saat_dk_metni(gece_s)}. {sektor} sektöründe gece çalışmasının 7.5 saati aşması, işçinin YAZILI ONAYI şartıyla mümkündür. Bu personel için yazılı onay belgesinin varlığını doğrulayın; onay yoksa bu bir ihlaldir.",
+                    "detay": f"{calisan} isimli personel {tarih_str} tarihindeki gece çalışmasında saat {saat_metni(g_saat)} - {saat_metni(c_saat)} arasında görev yapmıştır. Gece dönemine (20:00 - 06:00) isabet eden net çalışma süresi {saat_dk_metni(gece_s)}. {sektor} sektöründe gece çalışmasının 7.5 saati aşması, işçinin YAZILI ONAYI şartıyla mümkündür. Bu personel için yazılı onay belgesinin varlığını doğrulayın; onay yoksa bu bir ihlaldir.",
                     "gerekce": f"KANUNI GEREKÇE:\n4857 Sayılı İş Kanunu Madde 69 uyarınca gece çalışması kural olarak 7.5 saati geçemez; ancak sağlık, turizm ve özel güvenlik gibi işlerin niteliği gereği kesintisiz sürdürülmesi zorunlu hizmetlerde işçinin yazılı onayı alınmak kaydıyla bu süre aşılabilir. {sektor} sektörü bu istisna kapsamındadır. Yazılı onayın bulunmaması halinde durum ihlal teşkil eder. (Not: Gece çalışması olsa dahi günlük mutlak 11 saat sınırı yine aşılamaz.)"
                 })
             else:
                 excel_ihlal_metni += f"Gece 7.5 saat sınırı aşılmış ({saat_dk_metni(gece_s)}). "
                 ihlal_listesi.append({
                     "personel": calisan, "tarih": tarih_str, "tip": "Gece 7.5 Saat Calisma Siniri Asimi", "kategori": config.KAT_GECE,
-                    "detay": f"{calisan} isimli personel {tarih_str} tarihindeki gece çalışmasında saat {g_saat} - {c_saat} arasında görev yapmıştır. Gece dönemine (20:00 - 06:00) isabet eden net çalışma süresi {saat_dk_metni(gece_s)} olarak saptanmıştır.",
+                    "detay": f"{calisan} isimli personel {tarih_str} tarihindeki gece çalışmasında saat {saat_metni(g_saat)} - {saat_metni(c_saat)} arasında görev yapmıştır. Gece dönemine (20:00 - 06:00) isabet eden net çalışma süresi {saat_dk_metni(gece_s)} olarak saptanmıştır.",
                     "gerekce": f"KANUNI GEREKÇE:\n4857 Sayılı İş Kanunu Madde 69 uyarınca, işçilerin gece çalışmaları günde yedi buçuk saati geçemez. Şirketinizin dahil olduğu {sektor} profesyonel faaliyet alanı muafiyet kapsamında yer almamaktadır."
                 })
             
@@ -1055,12 +1545,45 @@ def ana_analiz_sureci(pdks_yolu, mola_kademeleri, sektor, baslik_index, harita, 
     # Haftalık gruplama başlangıcı:
     #  • Kullanıcı dönem başlangıcı girdiyse → tam olarak O tarih (ör. 28.07.2026).
     #  • Girmediyse → verideki en erken kaydın ayının 1'i (otomatik).
+    #
+    # === AY SONUNDA KALAN "KISMİ HAFTA" SORUNU VE ÇÖZÜMÜ ===
+    # Tek bir ay yüklendiğinde (ör. yalnız Ocak) 7'şer günlük bloklar
+    # 1–7 / 8–14 / 15–21 / 22–28 şeklinde ilerler ve ayın son 3 günü (29–31)
+    # yalnızca 3 günlük EKSİK bir blok oluşturur. 3 gün 45 saati aşamayacağı
+    # için o günlerin fazla mesaisi ölçülemez; gerçekte o hafta 29 Ocak –
+    # 4 Şubat'tır ve fazla mesai ancak Şubat verisiyle birlikte görülebilir.
+    #
+    # ÇÖZÜM: Dosya ÇOK AYLIK (örn. 12 aylık tüm yıl) yüklendiğinde bloklar
+    # ay sınırlarında KESİLMEZ; dönem başından itibaren kesintisiz 7'şer gün
+    # olarak devam eder. Böylece 29 Oca – 4 Şub tek ve TAM bir hafta olur,
+    # hiçbir gün dışarıda kalmaz. Her blok, BAŞLANGIÇ gününün ayına yazılır
+    # (29 Oca – 4 Şub bloğu → Ocak dönemine); böylece bir hafta iki ayda
+    # birden sayılmaz, hiçbir hafta da kaybolmaz.
     if _donem_bas is not None:
         donem_baslangici = _donem_bas.normalize()
     else:
         _ilk_tarih = df_pdks["tarih"].min()
         donem_baslangici = pd.Timestamp(year=_ilk_tarih.year, month=_ilk_tarih.month, day=1)
+    # Denetim döneminin son günü: kullanıcı girdiyse o tarih, girmediyse
+    # verideki en son kayıt. Bir 7 günlük blok bu günü aşıyorsa "KISMİ"dir
+    # (yani haftanın tamamı denetlenememiştir) ve kullanıcıya işaretlenir.
+    if _donem_bit is not None:
+        donem_bitisi = _donem_bit.normalize()
+    else:
+        donem_bitisi = df_pdks["tarih"].max().normalize()
     df_pdks["Yılın Haftası"] = ((df_pdks["tarih"].dt.normalize() - donem_baslangici).dt.days // 7) + 1
+
+    # Verinin kapsadığı ay listesi (çok aylık dosya tespiti için)
+    _kapsanan_aylar = sorted(df_pdks["tarih"].dt.strftime("%Y-%m").unique())
+    if len(_kapsanan_aylar) > 1:
+        uyarilar.append(
+            f"Bu dosya {len(_kapsanan_aylar)} ayı kapsıyor "
+            f"({donem_baslangici.strftime('%d.%m.%Y')} – {donem_bitisi.strftime('%d.%m.%Y')}). "
+            "Haftalar ay sonlarında kesilmeden 7'şer gün olarak kesintisiz sayılmıştır; "
+            "ay sonunda dışarıda kalan kısmi hafta sorunu bu sayede ortadan kalkar. "
+            "Sonuç ekranındaki 'Ücret & İdari Cezalar' sekmesinden dönem (ay) seçerek "
+            "ay bazlı fazla mesaiyi görebilirsiniz."
+        )
 
     fc_kalem = harita.get("fc_kalem", "Fazla Mesai Ücreti")
     ubgt_kalem = harita.get("ubgt_kalem", "Resmi Tatil Ödemesi")
@@ -1068,24 +1591,39 @@ def ana_analiz_sureci(pdks_yolu, mola_kademeleri, sektor, baslik_index, harita, 
     rapor_metni = ""
     # Veri kalitesi / kapsam uyarıları en üstte gösterilir.
     if uyarilar:
+        # Uyarılar uzun paragraflar olabiliyor. Rapor kutusu tabloların bozulmaması
+        # için satır kaydırmasız (wrap=none) olduğundan, uzun uyarılar tek satırda
+        # 300+ karaktere uzayıp yatay kaydırma yaratıyordu; burada elle sarılır.
         for u in uyarilar:
-            rapor_metni += "⚠ " + u + "\n"
+            for i, parca in enumerate(textwrap.wrap(str(u).replace("\n", " "), width=96)
+                                      or [""]):
+                rapor_metni += ("⚠ " if i == 0 else "  ") + parca + "\n"
         rapor_metni += "\n"
     if atlanan_satir > 0:
-        rapor_metni += (
-            f"⚠ {atlanan_satir} satır, saat formatı çözümlenemediği için UBGT/dinlenme/"
-            f"vardiya geçiş denetimlerinin DIŞINDA bırakıldı. Bu satırlar için ilgili "
-            f"ihlaller yakalanmamış olabilir; kaynak PDKS'deki giriş/çıkış saatlerini "
-            f"kontrol edin.\n\n"
-        )
+        for i, parca in enumerate(textwrap.wrap(
+                f"{atlanan_satir} satır, saat formatı çözümlenemediği için UBGT/dinlenme/"
+                f"vardiya geçiş denetimlerinin DIŞINDA bırakıldı. Bu satırlar için ilgili "
+                f"ihlaller yakalanmamış olabilir; kaynak PDKS'deki giriş/çıkış saatlerini "
+                f"kontrol edin.", width=96)):
+            rapor_metni += ("⚠ " if i == 0 else "  ") + parca + "\n"
+        rapor_metni += "\n"
 
-    rapor_metni += f"Müfettiş Notu: Şirketinizde fazla mesailerin {fc_kalem} kalemiyle, UBGT ödemelerinin {ubgt_kalem} kalemiyle bordrolaştırıldığı beyan edilmiştir.\nPDKS tespitleri ile bordro kalemlerinin tutarlılığını denetleyin.\n\n"
+    for i, parca in enumerate(textwrap.wrap(
+            f"Müfettiş Notu: Şirketinizde fazla mesailerin {fc_kalem} kalemiyle, UBGT "
+            f"ödemelerinin {ubgt_kalem} kalemiyle bordrolaştırıldığı beyan edilmiştir. "
+            f"PDKS tespitleri ile bordro kalemlerinin tutarlılığını denetleyin.", width=98)):
+        rapor_metni += parca + "\n"
+    rapor_metni += "\n"
 
     # Volkan Abi için Gelişmiş UBGT Destekli Özet Rapor Tablosu
+    # NOT: Buradaki "FAZLA MESAİ", 4857 Md. 41 kapsamındaki HAFTALIK fazla
+    # çalışmadır (7 günlük dilimde net çalışmanın 45 saati aşan kısmı).
+    # Gece çalışması ayrı bir denetimdir (Md. 69 — 7.5 saat sınırı) ve fazla
+    # mesai sütununa dahil edilmez; ihlal olarak listede raporlanır.
     if sektor == "Madencilik":
         rapor_metni += f"{'PERSONEL ADI SOYADI':<30} | {'HAFTALIK FM (>37.5s %100)':<22} | {'UBGT EK YEVMİYE':<16} | {'UBGT MESAI':<12}\n"
     else:
-        rapor_metni += f"{'PERSONEL ADI SOYADI':<30} | {'HAFTALIK FAZLA MESAI':<22} | {'UBGT EK YEVMİYE':<16} | {'UBGT MESAI':<12}\n"
+        rapor_metni += f"{'PERSONEL ADI SOYADI':<30} | {'HAFTALIK FM (>45 SAAT)':<22} | {'UBGT EK YEVMİYE':<16} | {'UBGT MESAI':<12}\n"
     rapor_metni += "=" * 90 + "\n"
 
     excel_ozet_data = []
@@ -1102,11 +1640,31 @@ def ana_analiz_sureci(pdks_yolu, mola_kademeleri, sektor, baslik_index, harita, 
         aylik_toplam_fazla_mesai_dakika = 0
         
         ucret_haftalar = []
+        hafta_detay = []       # tüm 7 günlük blokların ayrıntısı (kesilmeden)
+        ay_fm_dakika = {}      # {"2026-01": dakika} — ay bazlı fazla mesai
         for h in benzersiz_haftalar:
             toplam_saat = haftalik_toplamlar.get(h, 0.0)
             hafta_fm, hafta_fm_dakika = hafta_fm_hesapla(toplam_saat, haftalik_limit)
             ucret_haftalar.append(hafta_fm)
             aylik_toplam_fazla_mesai_dakika += hafta_fm_dakika
+
+            # Bloğun takvim aralığı — dönem başından saf aritmetikle bulunur.
+            h_bas = donem_baslangici + pd.Timedelta(days=int(h - 1) * 7)
+            h_bit = h_bas + pd.Timedelta(days=6)
+            h_ay = h_bas.strftime("%Y-%m")     # blok BAŞLANGICININ ayına yazılır
+            ay_fm_dakika[h_ay] = ay_fm_dakika.get(h_ay, 0) + hafta_fm_dakika
+            hafta_detay.append({
+                "no": int(h),
+                "bas": h_bas.strftime("%d.%m.%Y"),
+                "bit": h_bit.strftime("%d.%m.%Y"),
+                "etiket": f"{h_bas.strftime('%d.%m')}–{h_bit.strftime('%d.%m')}",
+                "ay": h_ay,
+                "toplam": round(float(toplam_saat), 2),
+                "fm": hafta_fm,
+                # Blok, denetim döneminin dışına taşıyorsa hafta TAM denetlenememiştir.
+                # (Tek ay yüklendiğinde ayın son günlerinde oluşan kısmi hafta.)
+                "tam": bool(h_bit <= donem_bitisi and h_bas >= donem_baslangici),
+            })
 
             # === YER ALTI MADEN: HAFTALIK FM YASAĞI ===
             # Madencilikte fazla çalışma "ödenmesi gereken mesai" değil, kural olarak
@@ -1133,9 +1691,14 @@ def ana_analiz_sureci(pdks_yolu, mola_kademeleri, sektor, baslik_index, harita, 
         nihai_saat = aylik_toplam_fazla_mesai_dakika // 60
         nihai_dakika = aylik_toplam_fazla_mesai_dakika % 60
         
-        fm_metni = f"{nihai_saat} Saat {nihai_dakika} Dk" if nihai_dakika > 0 else f"{nihai_saat} Saat"
-        if nihai_saat == 0 and nihai_dakika == 0: 
+        if nihai_saat == 0 and nihai_dakika == 0:
             fm_metni = "Sınır Aşılmadı"
+        elif nihai_saat == 0:
+            fm_metni = f"{nihai_dakika} Dk"          # '0 Saat 30 Dk' yerine '30 Dk'
+        elif nihai_dakika > 0:
+            fm_metni = f"{nihai_saat} Saat {nihai_dakika} Dk"
+        else:
+            fm_metni = f"{nihai_saat} Saat"
             
         yevmiye_adedi = sum(calisan_ubgt_yevmiye.get(calisan, {}).values())
         u_mesai_saati = round(calisan_ubgt_mesai.get(calisan, 0.0), 2)
@@ -1150,7 +1713,8 @@ def ana_analiz_sureci(pdks_yolu, mola_kademeleri, sektor, baslik_index, harita, 
 
         excel_ozet_data.append({
             "Personel Adı Soyadı": calisan,
-            "Aylık Toplam Fazla Mesai": fm_metni,
+            ("Dönem Toplam Fazla Mesai" if len(_kapsanan_aylar) > 1
+             else "Aylık Toplam Fazla Mesai"): fm_metni,
             "Fazla Mesai Limit Eşiği": "37.5 Saat (Maden Özel Rejimi)" if sektor == "Madencilik" else "45.0 Saat",
             "Fazla Mesai Zam Oranı": "%100 Zamlı (2 Katı)" if sektor == "Madencilik" else "%50 Zamlı (1.5 Katı)",
             "UBGT Ek Yevmiye Adedi": yevmiye_adedi,
@@ -1165,6 +1729,14 @@ def ana_analiz_sureci(pdks_yolu, mola_kademeleri, sektor, baslik_index, harita, 
         except:
             yil_ay = datetime.now().strftime("%Y-%m")
             
+        # === AY BAZLI KIRILIM (çok aylık / yıllık dosyalar için) ===
+        ay_fm = {a: round(dk / 60, 2) for a, dk in ay_fm_dakika.items()}
+        ay_ubgt_gun = {}
+        for _g, _v in calisan_ubgt_yevmiye.get(calisan, {}).items():
+            ay_ubgt_gun[_g[:7]] = ay_ubgt_gun.get(_g[:7], 0.0) + _v
+        ay_ubgt_saat = {a: round(v, 2) for a, v in calisan_ubgt_mesai_ay.get(calisan, {}).items()}
+        ay_ht = dict(calisan_ht_ay.get(calisan, {}))
+
         ucret_hesaplari.append({
             "personel": calisan,
             "yil_ay": yil_ay,
@@ -1172,13 +1744,114 @@ def ana_analiz_sureci(pdks_yolu, mola_kademeleri, sektor, baslik_index, harita, 
             "aylik_fm": round(aylik_toplam_fazla_mesai_dakika / 60, 2),
             "ubgt_gun": yevmiye_adedi,
             "ubgt_saat": u_mesai_saati,
-            "ht_yevmiye": ht_yevmiye   # hafta tatili ek yevmiyesi (gün) — Md. 46
+            "ht_yevmiye": ht_yevmiye,  # hafta tatili ek yevmiyesi (gün) — Md. 46
+            # --- çok aylık destek ---
+            "toplam_fm": round(aylik_toplam_fazla_mesai_dakika / 60, 2),
+            "hafta_detay": hafta_detay,
+            "ay_fm": ay_fm,
+            "ay_ubgt_gun": ay_ubgt_gun,
+            "ay_ubgt_saat": ay_ubgt_saat,
+            "ay_ht": ay_ht,
+            "donem_etiket": f"{donem_baslangici.strftime('%d.%m.%Y')} – {donem_bitisi.strftime('%d.%m.%Y')}",
         })
 
+    # === İHLAL METİNLERİNDE TARİH GARANTİSİ ===
+    # İhlal açıklamaları rapora doğrudan kopyala-yapıştır yapıldığı için, metnin
+    # KENDİSİNDE ihlal tarihi geçmek zorundadır (panelde ayrı satırda yazması
+    # yetmiyor; kopyalanan paragraf tek başına anlamlı olmalı).
+    # Metinlerin çoğu tarihi zaten içerir; içermeyen (veya ileride eklenecek
+    # yeni) ihlallerde tarih otomatik olarak cümlenin başına eklenir.
+    for _ih in ihlal_listesi:
+        _t = str(_ih.get("tarih", "")).strip()
+        _d = str(_ih.get("detay", "")).strip()
+        if not _t or not _d:
+            continue
+        # Tarih zaten metinde geçiyorsa (tek gün ya da hafta aralığı) dokunma
+        if _t in _d or all(p in _d for p in _t.split(" - ")):
+            continue
+        _ih["detay"] = f"{_t} tarihinde: {_d}"
+
+    # === ÇOK AYLIK DOSYA: AY BAZINDA FAZLA MESAİ KIRILIMI ===
+    # 12 aylık tek dosya yüklendiğinde tek bir "toplam" rakam yeterli olmaz;
+    # hem metin raporuna hem Excel'e ay ay kırılım eklenir.
+    excel_ay_data = []
+    if len(_kapsanan_aylar) > 1:
+        _ay_adlari = ["Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran",
+                      "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık"]
+
+        def _ay_etiket(a):
+            _y, _m = a.split("-")
+            return f"{_ay_adlari[int(_m) - 1]} {_y}"
+
+        def _ay_kisa(a):
+            _y, _m = a.split("-")
+            return f"{_ay_adlari[int(_m) - 1][:3]}.{_y[2:]}"     # 'Haz.26'
+
+        # Rapordaki ay sırası: haftaların (blokların) ait olduğu aylar
+        _tum_aylar = []
+        for _it in ucret_hesaplari:
+            for _hd in _it.get("hafta_detay", []):
+                if _hd["ay"] not in _tum_aylar:
+                    _tum_aylar.append(_hd["ay"])
+        _tum_aylar.sort()
+
+        # Hiç kimsenin fazla mesai yapmadığı aylar tabloya alınmaz; aksi halde
+        # 12 aylık dosyada sırf '-' dolu 10 sütun tabloyu okunmaz hâle getiriyordu.
+        _rapor_aylari = [a for a in _tum_aylar
+                         if any(_it["ay_fm"].get(a, 0.0) > 0 for _it in ucret_hesaplari)]
+        _bos_aylar = [a for a in _tum_aylar if a not in _rapor_aylari]
+
+        # Fazla mesaisi olan personel üstte, çok yapandan aza doğru sıralanır.
+        _sirali = sorted(ucret_hesaplari, key=lambda x: (-x["toplam_fm"], str(x["personel"])))
+
+        AD_W, SUT_W = 26, 11
+        _genislik = AD_W + SUT_W * (len(_rapor_aylari) + 1)
+
+        rapor_metni += "\n" + "=" * _genislik + "\n"
+        rapor_metni += "AY BAZINDA HAFTALIK FAZLA MESAİ (Md. 41 — 7 günlük dilimde 45 saat aşımı)\n"
+        rapor_metni += "=" * _genislik + "\n"
+        rapor_metni += (f"{'PERSONEL':<{AD_W}}"
+                        + "".join(f"{_ay_kisa(a):>{SUT_W}}" for a in _rapor_aylari)
+                        + f"{'TOPLAM':>{SUT_W}}\n")
+        rapor_metni += "-" * _genislik + "\n"
+        for _it in _sirali:
+            _satir = f"{str(_it['personel'])[:AD_W - 1]:<{AD_W}}"
+            for a in _rapor_aylari:
+                _satir += f"{kisa_sure_metni(_it['ay_fm'].get(a, 0.0)):>{SUT_W}}"
+            _satir += f"{kisa_sure_metni(_it['toplam_fm']):>{SUT_W}}\n"
+            rapor_metni += _satir
+        rapor_metni += "-" * _genislik + "\n"
+        _fm_yapan = sum(1 for _it in ucret_hesaplari if _it["toplam_fm"] > 0)
+        _fm_toplam = sum(_it["toplam_fm"] for _it in ucret_hesaplari)
+        rapor_metni += (f"{'GENEL TOPLAM':<{AD_W}}"
+                        + "".join(f"{kisa_sure_metni(sum(_it['ay_fm'].get(a, 0.0) for _it in ucret_hesaplari)):>{SUT_W}}"
+                                  for a in _rapor_aylari)
+                        + f"{kisa_sure_metni(_fm_toplam):>{SUT_W}}\n")
+        rapor_metni += (f"\n{len(ucret_hesaplari)} personelin {_fm_yapan} tanesi fazla mesai yapmıştır. "
+                        f"Kısaltma: '9s 30dk' = 9 saat 30 dakika, '-' = fazla mesai yok.\n")
+        if _bos_aylar:
+            for parca in textwrap.wrap(
+                    "Fazla mesai çıkmayan ay(lar) tabloya alınmadı: "
+                    + ", ".join(_ay_etiket(a) for a in _bos_aylar),
+                    width=96, subsequent_indent="  "):
+                rapor_metni += parca + "\n"
+        rapor_metni += ("NOT: Haftalar ay sonlarında kesilmez; dönem başından itibaren kesintisiz\n"
+                        "7'şer gün sayılır. İki aya taşan hafta (ör. 29 Oca – 4 Şub) BAŞLADIĞI aya yazılır.\n")
+
+        # Excel'e TÜM aylar yazılır (ekranda boş aylar gizlenir, dosyada kalsın)
+        for _it in ucret_hesaplari:
+            _kayit = {"Personel Adı Soyadı": _it["personel"]}
+            for a in _tum_aylar:
+                _kayit[_ay_etiket(a) + " FM (Saat)"] = _it["ay_fm"].get(a, 0.0)
+            _kayit["DÖNEM TOPLAM FM (Saat)"] = _it["toplam_fm"]
+            _kayit["UBGT Ek Yevmiye (Gün)"] = _it["ubgt_gun"]
+            _kayit["Hafta Tatili Ek Yevmiye (Gün)"] = _it["ht_yevmiye"]
+            excel_ay_data.append(_kayit)
+
     df_pdks["tarih"] = df_pdks["tarih"].dt.strftime('%Y-%m-%d')
-    
+
     if CIKTI_KLASORU:
-        # Web sürümü: bu isteğe ait geçici iş klasörüne yaz.
+        # Web sürümü: bu isteğe/oturuma ait geçici klasöre yaz.
         hedef_klasor = CIKTI_KLASORU
     else:
         home_dizini = os.path.expanduser("~")
@@ -1195,6 +1868,15 @@ def ana_analiz_sureci(pdks_yolu, mola_kademeleri, sektor, baslik_index, harita, 
             worksheet = writer.sheets["UBGT ve Mesai Ozet"]
             mufettis_notu = f"Müfettiş İnceleme Notu: Şirket tarafından fazla mesailerin [{fc_kalem}], UBGT ödemerinin [{ubgt_kalem}] kalemiyle bordrolaştırıldığı beyan edilmiştir. Verileri bu kalemlerle çapraz denetleyin."
             worksheet.cell(row=1, column=1, value=mufettis_notu)
+
+            # Çok aylık dosyalarda ek sayfa: personel × ay fazla mesai kırılımı
+            if excel_ay_data:
+                pd.DataFrame(excel_ay_data).to_excel(
+                    writer, sheet_name="Ay Bazinda Fazla Mesai", index=False, startrow=2)
+                ws_ay = writer.sheets["Ay Bazinda Fazla Mesai"]
+                ws_ay.cell(row=1, column=1, value=(
+                    "Haftalar denetim döneminin ilk gününden itibaren kesintisiz 7'şer gün olarak "
+                    "sayılmıştır; ay sonlarında kesilmez. İki aya taşan hafta, BAŞLADIĞI aya yazılır."))
     except PermissionError:
         return False, "Masaüstündeki 'denetim_sonuc_raporu.xlsx' dosyası şu an Excel'de açık! Lütfen dosyayı kapatıp analizi tekrar başlatın.", [], []
         
