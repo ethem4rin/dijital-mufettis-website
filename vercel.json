@@ -1,6 +1,6 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": null,
-  "buildCommand": "rm -rf public && cp -r web-statik public",
-  "outputDirectory": "public"
+  "buildCommand": "test -f index.html || cp -r web-statik/. .; true",
+  "outputDirectory": "."
 }
