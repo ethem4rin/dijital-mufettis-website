@@ -21,3 +21,6 @@ rapor_indir.xlsx
 
 # Ortam
 .env
+
+# Vercel yerel build çıktısı
+public/

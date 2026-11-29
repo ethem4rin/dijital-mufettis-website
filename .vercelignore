@@ -1,0 +1,8 @@
+# Vercel'e sadece statik site (web-statik) lazım. Şu klasörler deploy'a
+# dahil edilmez (Python backend'i Vercel'de çalışmaz, statik siteye de gerekmez).
+backend
+frontend
+test_data
+uploads
+.venv
+baslat.bat
