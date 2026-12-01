@@ -279,8 +279,8 @@
     <span>© 2026 — Tüm hakları saklıdır.</span>
   </footer>
 
-  <!-- Tarayıcı içi Python çalışma zamanı (sunucu gerektirmez) -->
-  <script src="https://cdn.jsdelivr.net/pyodide/v0.26.4/full/pyodide.js"></script>
+  <!-- Analiz motoru (Pyodide) bir Web Worker'da (worker.js) yüklenir;
+       böylece ağır hesaplama ana iş parçacığını kilitlemez, sayfa donmaz. -->
   <script src="app.js"></script>
 </body>
 </html>

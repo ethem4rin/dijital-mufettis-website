@@ -1,17 +1,49 @@
 /* ============================================================
    Dijital Müfettiş — Tarayıcı (Pyodide) Sürümü
    Sunucu YOK. Analiz motoru tarayıcının içinde (WebAssembly) çalışır.
-   Arayüz mantığı sunucu sürümüyle aynı; sadece veri katmanı fetch yerine
-   doğrudan Python (web_glue) çağırır.
+   AĞIR HESAPLAMA bir Web Worker'da (worker.js) döner; böylece sayfa
+   hiç DONMAZ. app.js Worker'a mesaj gönderir, sonuçları mesajla alır.
    ============================================================ */
 "use strict";
 
 const $ = (id) => document.getElementById(id);
 
-const PY_BASE = "https://cdn.jsdelivr.net/pyodide/v0.26.4/full/";
-let pyodide = null;
-let glue = null;
 let pyReady = false;
+let raporBuffer = null;           // son denetimin Excel rapor baytları (indirme için)
+const _worker = new Worker("worker.js");
+const _pending = new Map();        // id -> {res, rej}
+let _reqId = 0;
+
+// Worker'a komut gönderip Promise döndüren yardımcı.
+function callWorker(cmd, data, transfer) {
+  return new Promise((res, rej) => {
+    const id = ++_reqId;
+    _pending.set(id, { res, rej });
+    _worker.postMessage({ id, cmd, data }, transfer || []);
+  });
+}
+
+_worker.onmessage = (ev) => {
+  const m = ev.data || {};
+  if (m.type === "boot") { setBoot(m.text); return; }
+  if (m.type === "ready") { pyReady = true; hideBoot(); return; }
+  if (m.type === "bootError") {
+    setBoot("Motor yüklenemedi ⚠");
+    const sub = document.querySelector("#bootOverlay .boot-sub");
+    if (sub) sub.textContent = "Hata: " + m.error + " — İnternet bağlantınızı kontrol edip sayfayı yenileyin.";
+    return;
+  }
+  const p = _pending.get(m.id);
+  if (!p) return;
+  _pending.delete(m.id);
+  if (m.ok) p.res(m);
+  else p.rej(new Error(m.error || "Bilinmeyen hata"));
+};
+_worker.onerror = (e) => {
+  setBoot("Motor başlatılamadı ⚠");
+  const sub = document.querySelector("#bootOverlay .boot-sub");
+  if (sub) sub.textContent = "Hata: " + (e.message || e) + " — Sayfayı yenileyin.";
+};
 
 const state = {
   layout: "tabular",
@@ -74,48 +106,6 @@ function escapeHtml(s) {
 }
 
 /* ============================================================
-   PYODIDE BAŞLATMA (tarayıcı içi Python motoru)
-   ============================================================ */
-async function initPy() {
-  try {
-    setBoot("Python çalışma zamanı indiriliyor…");
-    pyodide = await loadPyodide({ indexURL: PY_BASE });
-
-    setBoot("Analiz kütüphaneleri yükleniyor (pandas)…");
-    await pyodide.loadPackage("pandas");
-
-    setBoot("Analiz kütüphaneleri yükleniyor (openpyxl)…");
-    try {
-      await pyodide.loadPackage("openpyxl");
-    } catch (e) {
-      await pyodide.loadPackage("micropip");
-      const mp = pyodide.pyimport("micropip");
-      await mp.install("openpyxl");
-    }
-
-    setBoot("Denetim motoru hazırlanıyor…");
-    for (const f of ["config.py", "analiz_motoru.py", "web_glue.py"]) {
-      const resp = await fetch(f + "?v=1");
-      if (!resp.ok) throw new Error(`${f} yüklenemedi (${resp.status})`);
-      const txt = await resp.text();
-      pyodide.FS.writeFile("/home/pyodide/" + f, txt);
-    }
-    await pyodide.runPythonAsync(
-      "import sys\n" +
-      "sys.path.insert(0, '/home/pyodide')\n" +
-      "import config, analiz_motoru, web_glue\n"
-    );
-    glue = pyodide.pyimport("web_glue");
-    pyReady = true;
-    hideBoot();
-  } catch (err) {
-    setBoot("Motor yüklenemedi ⚠");
-    $("bootOverlay").querySelector(".boot-sub").textContent =
-      "Hata: " + err.message + " — İnternet bağlantınızı kontrol edip sayfayı yenileyin.";
-  }
-}
-
-/* ============================================================
    ADIM 1 — YÜKLEME (tarayıcı içi)
    ============================================================ */
 const dz = $("dropzone");
@@ -147,19 +137,19 @@ async function uploadFiles(fileList) {
   st.textContent = files.length > 1 ? `${files.length} dosya çözümleniyor…` : "Dosya çözümleniyor…";
   showOverlay(files.length > 1 ? `${files.length} dosya çözümleniyor…` : "Dosya çözümleniyor…");
   try {
-    // Tüm dosyaları Pyodide diskine yaz; adlarına göre sırala (2026-01, 2026-02 …)
+    // Tüm dosyaları baytlarıyla Worker'a gönder; adlarına göre sırala (2026-01, 2026-02 …)
     const sirali = files.slice().sort((a, b) => a.name.localeCompare(b.name, "tr"));
-    state.dosyalar = [];
-    state.dosyaAdlari = [];
-    for (let i = 0; i < sirali.length; i++) {
-      const buf = new Uint8Array(await sirali[i].arrayBuffer());
-      const yol = `/tmp/pdks_${i}.xlsx`;
-      pyodide.FS.writeFile(yol, buf);
-      state.dosyalar.push(yol);
-      state.dosyaAdlari.push(sirali[i].name);
+    state.dosyaAdlari = sirali.map((f) => f.name);
+    const payloadFiles = [];
+    const transfer = [];
+    for (const f of sirali) {
+      const buffer = await f.arrayBuffer();
+      payloadFiles.push({ name: f.name, buffer });
+      transfer.push(buffer);
     }
-    // Tespit (sayfa/başlık/sütun) İLK dosyaya göre yapılır.
-    const data = JSON.parse(glue.oku(state.dosyalar[0]));
+    // Tespit (sayfa/başlık/sütun) İLK dosyaya göre Worker'da yapılır.
+    const msg = await callWorker("oku", { files: payloadFiles }, transfer);
+    const data = JSON.parse(msg.result);
     if (data.error) throw new Error(data.error);
     applyUpload(data, state.dosyaAdlari);
     st.hidden = true;
@@ -243,7 +233,8 @@ async function refreshColumns() {
   showOverlay("Sütunlar yenileniyor…");
   try {
     const bi = state.layout === "blocked" ? 0 : state.headerIndex;
-    const data = JSON.parse(glue.sutunlar(state.sheet, bi === null ? null : bi));
+    const msg = await callWorker("sutunlar", { sheet: state.sheet, baslik_index: bi === null ? null : bi });
+    const data = JSON.parse(msg.result);
     if (data.error) throw new Error(data.error);
     state.headerIndex = data.baslik_index ?? state.headerIndex;
     state.columns = data.sutunlar || [];
@@ -337,12 +328,12 @@ $("analyzeBtn").addEventListener("click", runAnalysis);
 
 async function runAnalysis() {
   if (!pyReady) { alert("Denetim motoru hâlâ yükleniyor, birkaç saniye sonra tekrar deneyin."); return; }
+  raporBuffer = null;
   const harita = {};
   if (state.layout !== "blocked") {
     MAP_KEYS.forEach((k) => { harita[k] = $("map-" + k).value; });
   }
   const payload = {
-    dosyalar: state.dosyalar,
     sheet: state.sheet,
     baslik_index: state.layout === "blocked" ? 0 : state.headerIndex,
     layout: state.layout,
@@ -359,14 +350,14 @@ async function runAnalysis() {
     donem_bit: $("donemBit").value.trim(),
   };
 
-  showOverlay("Denetleniyor…");
+  showOverlay("Denetleniyor… (büyük veride biraz sürebilir, sayfa donmaz)");
   try {
-    // Ağır işi bir sonraki frame'e bırak ki örtü çizilsin.
-    await new Promise((r) => setTimeout(r, 30));
-    const data = JSON.parse(glue.denetle(JSON.stringify(payload)));
+    // Ağır hesaplama Worker'da döner; ana iş parçacığı (arayüz) serbest kalır.
+    const msg = await callWorker("denetle", { payload: JSON.stringify(payload) });
+    const data = JSON.parse(msg.result);
     if (data.error) throw new Error(data.error);
+    raporBuffer = msg.report || null;   // Excel rapor baytları (ArrayBuffer)
     state.sonuc = data;
-    state.raporYolu = data.rapor_hazir ? data.rapor_yolu : null;
     renderResults(data);
     gotoStep(3);
   } catch (err) {
@@ -392,15 +383,14 @@ function renderResults(data) {
   renderUcret(data.ucret_hesaplari || []);
   renderCeza(data.ceza || { satirlar: [], toplam: 0, yil: 2026 });
 
-  // İndirme: rapor baytlarını Pyodide diskinden oku → Blob
+  // İndirme: rapor baytları Worker'dan ArrayBuffer olarak geldi → Blob
   const btn = $("downloadBtn");
-  if (data.rapor_hazir && state.raporYolu) {
+  if (data.rapor_hazir && raporBuffer) {
     btn.style.display = "";
     btn.onclick = (e) => {
       e.preventDefault();
       try {
-        const bytes = pyodide.FS.readFile(state.raporYolu);
-        const blob = new Blob([bytes], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+        const blob = new Blob([raporBuffer], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
         const url = URL.createObjectURL(blob);
         const a = document.createElement("a");
         a.href = url; a.download = "denetim_sonuc_raporu.xlsx";
@@ -535,5 +525,4 @@ $("newAudit").addEventListener("click", () => {
   gotoStep(1);
 });
 
-/* ---------- Başlat ---------- */
-initPy();
+/* ---------- Başlat: Worker dosyanın en üstünde oluşturulur ve kendini init eder ---------- */
